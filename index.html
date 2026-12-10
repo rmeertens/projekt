@@ -108,7 +108,7 @@
         <button data-layout="2d">2D</button><button data-layout="split" class="on">Split</button><button data-layout="3d">3D</button>
         <button id="btn-fit" title="Fit views to the cameras">Fit</button>
         <button id="btn-draw" title="Draw a line on the ground in the 2D view: it is added to every camera that sees it (Esc to stop)">✎ Draw line</button>
-        <label class="snap" title="Snap the drawn line to the painted line as each camera sees it"><input id="bev-snap" type="checkbox" checked> snap to paint</label>
+        <label class="snap" title="Snap the drawn line to the nearest light/dark edge (e.g. one side of a painted line) as each camera sees it; every camera takes the same side"><input id="bev-snap" type="checkbox" checked> snap to edge</label>
       </div>
       <div id="readout"></div>
       <div id="busy" hidden>Rendering demo images…</div>
@@ -178,7 +178,7 @@
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
     <li><b>Look</b> at the 2D bird's-eye view and the 3D view. <i>Tinted</i> or <i>Difference A vs B</i> blending makes ghosting obvious: doubled lines mean misalignment.</li>
     <li><b>Measure</b>: in the image panel, drag along a ground line and give it a label. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.</li>
-    <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds painted lines in each camera's own ground projection and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the paint as each camera sees it. Toggle <i>raw image / rectified</i> above the image to mark lines in an undistorted view.</li>
+    <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds straight light/dark edges (each side of a painted line is its own edge) in each camera's own ground projection, refines them to sub-pixel accuracy in the original image, and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the nearest edge as each camera sees it (the same side of the paint in every camera). Toggle <i>raw image / rectified</i> above the image to mark lines in an undistorted view.</li>
     <li><b>Auto-calibrate</b>: lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>

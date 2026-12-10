@@ -48,11 +48,13 @@ function vnoise(x, y) {
   return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
 }
 const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
-// coverage of the band |d| < hw with an anti-aliasing footprint aa
-const band = (d, hw, aa) => clamp01((hw - Math.abs(d)) / aa + 0.5);
-const box = (x, y, x0, x1, y0, y1, aa) => Math.min(clamp01((x - x0) / aa + 0.5), clamp01((x1 - x) / aa + 0.5), clamp01((y - y0) / aa + 0.5), clamp01((y1 - y) / aa + 0.5));
+// coverage of the band |d| < hw with an anti-aliasing footprint a (pixel size on the
+// ground across the band); boxes get separate footprints along x (ax) and y (ay), so
+// edges are as sharp as the pixel grid allows, like a real camera.
+const band = (d, hw, a) => clamp01((hw - Math.abs(d)) / a + 0.5);
+const box = (x, y, x0, x1, y0, y1, ax, ay) => Math.min(clamp01((x - x0) / ax + 0.5), clamp01((x1 - x) / ax + 0.5), clamp01((y - y0) / ay + 0.5), clamp01((y1 - y) / ay + 0.5));
 
-function ground(x, y, aa) {
+function ground(x, y, ax, ay) {
   // asphalt
   const n = 0.045 * vnoise(x * 2.3, y * 2.3) + 0.03 * vnoise(x * 11, y * 11) + 0.02 * hash(Math.floor(x * 40), Math.floor(y * 40));
   let r = 0.27 + n, g = 0.275 + n, b = 0.29 + n;
@@ -63,36 +65,36 @@ function ground(x, y, aa) {
   const W = 0.9;
   // lane boundaries
   if (Math.abs(x) < 15) {
-    paint(band(y - LANE_Y, LINE_W / 2, aa), W, W, W * 0.98);
-    paint(band(y + LANE_Y, LINE_W / 2, aa), W, W, W * 0.98);
+    paint(band(y - LANE_Y, LINE_W / 2, ay), W, W, W * 0.98);
+    paint(band(y + LANE_Y, LINE_W / 2, ay), W, W, W * 0.98);
     // dashed yellow line on the right
     const ph = ((x + 15) % 6 + 6) % 6;
-    paint(band(y + 5.4, LINE_W / 2, aa) * box(ph, 0, 0, 3, -1, 1, aa), 0.92, 0.78, 0.2);
+    paint(band(y + 5.4, LINE_W / 2, ay) * box(ph, 0, 0, 3, -1, 1, ax, ax), 0.92, 0.78, 0.2);
   }
   // stop line + crosswalk in front
-  paint(box(x, y, 7 - 0.15, 7 + 0.15, -LANE_Y, LANE_Y, aa), W, W, W);
-  if (x > 8.5 - aa && x < 11.5 + aa) {
-    for (let k = -5; k <= 5; k++) paint(box(x, y, 8.5, 11.5, k - 0.25, k + 0.25, aa), W, W, W);
+  paint(box(x, y, 7 - 0.15, 7 + 0.15, -LANE_Y, LANE_Y, ax, ay), W, W, W);
+  if (x > 8.5 - ax && x < 11.5 + ax) {
+    for (let k = -5; k <= 5; k++) paint(box(x, y, 8.5, 11.5, k - 0.25, k + 0.25, ax, ay), W, W, W);
   }
   // forward arrow
-  paint(Math.max(box(x, y, 3.6, 5.0, -0.12, 0.12, aa), x > 5 && x < 6 ? band(y, (6 - x) * 0.45, aa) : 0), W, W, W);
+  paint(Math.max(box(x, y, 3.6, 5.0, -0.12, 0.12, ax, ay), x > 5 && x < 6 ? band(y, (6 - x) * 0.45, Math.max(ax, ay)) : 0), W, W, W);
   // parking slots on the left
-  for (const px of [-5, -2.5, 0, 2.5, 5]) paint(box(x, y, px - LINE_W / 2, px + LINE_W / 2, 4.4, 9.4, aa), W, W, W);
-  paint(box(x, y, -7.5, 7.5, 4.4 - LINE_W / 2, 4.4 + LINE_W / 2, aa), W, W, W);
+  for (const px of [-5, -2.5, 0, 2.5, 5]) paint(box(x, y, px - LINE_W / 2, px + LINE_W / 2, 4.4, 9.4, ax, ay), W, W, W);
+  paint(box(x, y, -7.5, 7.5, 4.4 - LINE_W / 2, 4.4 + LINE_W / 2, ax, ay), W, W, W);
   // calibration checkerboards (4x4 squares of 0.4 m) in the four corners
   for (const [bx, by] of [[3.8, 3.0], [3.8, -3.0], [-3.8, 3.0], [-3.8, -3.0]]) {
     const lx = x - (bx - 0.9), ly = y - (by - 0.9);
-    if (lx > -aa && ly > -aa && lx < 1.8 + aa && ly < 1.8 + aa) {
-      const frame = box(lx, ly, 0, 1.8, 0, 1.8, aa);
+    if (lx > -ax && ly > -ay && lx < 1.8 + ax && ly < 1.8 + ay) {
+      const frame = box(lx, ly, 0, 1.8, 0, 1.8, ax, ay);
       paint(frame, 0.95, 0.95, 0.95);
       const ix = Math.floor((lx - 0.1) / 0.4), iy = Math.floor((ly - 0.1) / 0.4);
       if (ix >= 0 && iy >= 0 && ix < 4 && iy < 4 && (ix + iy) % 2 === 0) {
-        paint(box(lx, ly, 0.1 + ix * 0.4, 0.5 + ix * 0.4, 0.1 + iy * 0.4, 0.5 + iy * 0.4, aa), 0.05, 0.05, 0.05);
+        paint(box(lx, ly, 0.1 + ix * 0.4, 0.5 + ix * 0.4, 0.1 + iy * 0.4, 0.5 + iy * 0.4, ax, ay), 0.05, 0.05, 0.05);
       }
     }
   }
   // the car itself (seen as a dark shape at the image borders)
-  paint(box(x, y, -2.45, 2.5, -1.0, 1.0, aa), 0.1, 0.12, 0.16);
+  paint(box(x, y, -2.45, 2.5, -1.0, 1.0, ax, ay), 0.1, 0.12, 0.16);
   return [r, g, b];
 }
 
@@ -126,11 +128,11 @@ function renderCamera(cam) {
       let col;
       if (hits[u * 3 + 2]) {
         const x = hits[u * 3], y = hits[u * 3 + 1];
-        let aa = 0.01;
-        if (hits[u * 3 + 5]) aa = Math.max(aa, Math.hypot(hits[u * 3 + 3] - x, hits[u * 3 + 4] - y));
-        if (hitsBelow[u * 3 + 2]) aa = Math.max(aa, Math.hypot(hitsBelow[u * 3] - x, hitsBelow[u * 3 + 1] - y));
-        aa = Math.min(aa, 3);
-        col = ground(x, y, aa);
+        // pixel footprint on the ground, along x and along y
+        let ax = 0.005, ay = 0.005;
+        if (hits[u * 3 + 5]) { ax = Math.max(ax, Math.abs(hits[u * 3 + 3] - x)); ay = Math.max(ay, Math.abs(hits[u * 3 + 4] - y)); }
+        if (hitsBelow[u * 3 + 2]) { ax = Math.max(ax, Math.abs(hitsBelow[u * 3] - x)); ay = Math.max(ay, Math.abs(hitsBelow[u * 3 + 1] - y)); }
+        col = ground(x, y, Math.min(ax, 3), Math.min(ay, 3));
         // distance haze
         const dist = Math.hypot(x - C[0], y - C[1]);
         const f = clamp01((dist - 25) / 40);

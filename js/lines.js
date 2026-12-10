@@ -1,6 +1,7 @@
-// Ground-line detection: per-camera bird's-eye rasters, paint (ridge) extraction,
-// straight-segment detection, cross-camera matching and snapping of rough lines.
-import { projectCam } from './camera.js';
+// Ground-line detection: per-camera bird's-eye rasters, edge (light/dark transition)
+// extraction, straight-segment detection, refinement in the original image,
+// cross-camera matching and snapping of rough lines.
+import { projectCam, pixelToGround } from './camera.js';
 
 // ---------------------------------------------------------------- pixels
 const rgbaCache = new WeakMap();
@@ -73,75 +74,58 @@ export function groundRaster(cam, L, { range = 10, cell = 0.05, groundZ = 0, min
   return { x0, y0, n, cell, val };
 }
 
-// Bright, narrow features (paint): brighter than the ground 0.2-0.3 m away on BOTH sides,
-// in at least one of four directions. Wide bright areas (crosswalk blocks, the white
-// squares of a checkerboard) and edges between bright and dark areas do not qualify.
-export function ridgePoints(r, { width = 0.2, minThr = 0.05, k = 5 } = {}) {
+// Edges: transitions between light and dark ground (both sides of a painted line, the
+// border of a crosswalk block, a checkerboard square). Sobel gradient on the raster,
+// non-maximum suppression across the edge with sub-cell position. Each point keeps its
+// normal (nx, ny), pointing from dark to light, so the two sides of a line stay apart.
+export function edgePoints(r, { minThr = 0.02, k = 6 } = {}) {
   const { n, val, cell, x0, y0 } = r;
-  const d1 = Math.max(2, Math.round(width / cell)), d2 = Math.max(d1 + 1, Math.round(1.5 * width / cell));
-  const e1 = Math.max(1, Math.round(d1 / Math.SQRT2)), e2 = Math.max(e1 + 1, Math.round(d2 / Math.SQRT2));
-  const dirs = [[d1, 0, d2, 0], [0, d1, 0, d2], [e1, e1, e2, e2], [e1, -e1, e2, -e2]];
-  const at = (i, j) => (i < 0 || j < 0 || i >= n || j >= n ? NaN : val[j * n + i]);
-  const ridge = new Float32Array(n * n).fill(NaN);
+  const gx = new Float32Array(n * n).fill(NaN), gy = new Float32Array(n * n), mag = new Float32Array(n * n);
   const sample = [];
-  for (let j = 0; j < n; j++) {
-    for (let i = 0; i < n; i++) {
-      const v = val[j * n + i];
-      if (v !== v) continue;
-      let best = -Infinity;
-      for (const [a1, b1, a2, b2] of dirs) {
-        const s = Math.max(at(i + a1, j + b1), at(i + a2, j + b2), at(i - a1, j - b1), at(i - a2, j - b2));
-        if (s === s && v - s > best) best = v - s;
-      }
-      if (best === -Infinity) continue; // too close to the edge of the visible area
-      ridge[j * n + i] = best;
-      if (((i + j) & 3) === 0) sample.push(best);
+  for (let j = 1; j < n - 1; j++) {
+    for (let i = 1; i < n - 1; i++) {
+      const o = j * n + i;
+      const a = val[o - n - 1], b = val[o - n], c = val[o - n + 1], d = val[o - 1], f = val[o + 1], g = val[o + n - 1], h = val[o + n], q = val[o + n + 1];
+      const sx = (c + 2 * f + q - a - 2 * d - g) / 8, sy = (g + 2 * h + q - a - 2 * b - c) / 8;
+      if (sx !== sx || sy !== sy) continue; // a neighbour is outside the usable area
+      gx[o] = sx; gy[o] = sy; mag[o] = Math.hypot(sx, sy);
+      if (((i + j) & 3) === 0) sample.push(mag[o]);
     }
   }
-  if (!sample.length) return { xs: new Float32Array(0), ys: new Float32Array(0), ws: new Float32Array(0), thr: 0 };
-  sample.sort((a, b) => a - b);
+  const empty = { xs: new Float32Array(0), ys: new Float32Array(0), ws: new Float32Array(0), nx: new Float32Array(0), ny: new Float32Array(0), thr: 0, cell, raster: r };
+  if (!sample.length) return empty;
+  sample.sort((p, q) => p - q);
   const med = sample[sample.length >> 1];
-  const dev = sample.map((v) => Math.abs(v - med)).sort((a, b) => a - b);
-  const mad = 1.4826 * dev[dev.length >> 1];
-  const thr = Math.max(minThr, med + k * mad);
-  const xs = [], ys = [], ws = [];
-  for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) {
-    const rd = ridge[j * n + i];
-    if (rd > thr) { xs.push(x0 + (i + 0.5) * cell); ys.push(y0 + (j + 0.5) * cell); ws.push(rd); }
+  const dev = sample.map((v) => Math.abs(v - med)).sort((p, q) => p - q);
+  const thr = Math.max(minThr, med + k * 1.4826 * dev[dev.length >> 1]);
+  const xs = [], ys = [], ws = [], nxs = [], nys = [];
+  const M = (i, j) => (i < 0 || j < 0 || i >= n || j >= n || gx[j * n + i] !== gx[j * n + i] ? 0 : mag[j * n + i]);
+  for (let j = 1; j < n - 1; j++) {
+    for (let i = 1; i < n - 1; i++) {
+      const o = j * n + i, m0 = mag[o];
+      if (!(m0 > thr)) continue;
+      const ux = gx[o] / m0, uy = gy[o] / m0;
+      // neighbours along the gradient (nearest of the 8 directions)
+      const si = Math.round(ux * 1.2), sj = Math.round(uy * 1.2);
+      const mp = M(i + si, j + sj), mm = M(i - si, j - sj);
+      if (m0 < mp || m0 <= mm) continue;
+      const den = mp - 2 * m0 + mm;
+      const off = den < 0 ? Math.max(-0.5, Math.min(0.5, (0.5 * (mm - mp)) / den)) : 0;
+      // sub-cell position of the gradient maximum
+      xs.push(x0 + (i + 0.5 + off * si) * cell);
+      ys.push(y0 + (j + 0.5 + off * sj) * cell);
+      ws.push(m0); nxs.push(ux); nys.push(uy);
+    }
   }
-  return { xs: Float32Array.from(xs), ys: Float32Array.from(ys), ws: Float32Array.from(ws), thr, cell, raster: r };
-}
-
-function sampleRaster(r, x, y) {
-  const i = Math.floor((x - r.x0) / r.cell), j = Math.floor((y - r.y0) / r.cell);
-  if (i < 0 || j < 0 || i >= r.n || j >= r.n) return NaN;
-  return r.val[j * r.n + i];
-}
-
-// Paint line, not the edge of a large bright area: brighter than BOTH sides.
-function isPaintLine(P, a, b) {
-  const r = P.raster;
-  if (!r) return true;
-  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy);
-  const nx = -dy / L, ny = dx / L;
-  let ok = 0, tot = 0;
-  for (const t of [0.1, 0.3, 0.5, 0.7, 0.9]) {
-    const cx = a[0] + dx * t, cy = a[1] + dy * t;
-    const c = Math.max(sampleRaster(r, cx, cy), sampleRaster(r, cx + nx * r.cell, cy + ny * r.cell), sampleRaster(r, cx - nx * r.cell, cy - ny * r.cell));
-    const side = (sg) => (sampleRaster(r, cx + sg * nx * 0.3, cy + sg * ny * 0.3) + sampleRaster(r, cx + sg * nx * 0.45, cy + sg * ny * 0.45)) / 2;
-    const s1 = side(1), s2 = side(-1);
-    if (c !== c || s1 !== s1 || s2 !== s2) continue;
-    tot++;
-    if (c - s1 > 0.6 * P.thr && c - s2 > 0.6 * P.thr) ok++;
-  }
-  return tot >= 3 && ok >= Math.ceil(0.6 * tot);
+  return { xs: Float32Array.from(xs), ys: Float32Array.from(ys), ws: Float32Array.from(ws), nx: Float32Array.from(nxs), ny: Float32Array.from(nys), thr, cell, raster: r };
 }
 
 // ---------------------------------------------------------------- line fitting
-// weighted PCA on the given point indices -> {cx, cy, dx, dy, rms}
+// weighted PCA on the given point indices -> {cx, cy, dx, dy, rms}; with edge normals the
+// direction is chosen so that (-dy, dx) is the dark -> light normal.
 function fitLine(P, idx) {
-  let sw = 0, mx = 0, my = 0;
-  for (const i of idx) { const w = P.ws[i]; sw += w; mx += w * P.xs[i]; my += w * P.ys[i]; }
+  let sw = 0, mx = 0, my = 0, snx = 0, sny = 0;
+  for (const i of idx) { const w = P.ws[i]; sw += w; mx += w * P.xs[i]; my += w * P.ys[i]; if (P.nx) { snx += w * P.nx[i]; sny += w * P.ny[i]; } }
   if (sw <= 0) return null;
   mx /= sw; my /= sw;
   let sxx = 0, syy = 0, sxy = 0;
@@ -150,20 +134,26 @@ function fitLine(P, idx) {
     sxx += w * dx * dx; syy += w * dy * dy; sxy += w * dx * dy;
   }
   const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
-  const dx = Math.cos(ang), dy = Math.sin(ang);
+  let dx = Math.cos(ang), dy = Math.sin(ang);
+  if (-dy * snx + dx * sny < 0) { dx = -dx; dy = -dy; }
   let e = 0;
   for (const i of idx) { const d = -(P.xs[i] - mx) * dy + (P.ys[i] - my) * dx; e += P.ws[i] * d * d; }
   return { cx: mx, cy: my, dx, dy, rms: Math.sqrt(e / sw) };
 }
 
-function select(P, L, band, tmin = -Infinity, tmax = Infinity, active = null) {
+// points within `band` of line L (and within [tmin, tmax] along it) whose edge normal
+// agrees with the line's normal (-dy, dx) within maxAng degrees
+function select(P, L, band, tmin = -Infinity, tmax = Infinity, active = null, maxAng = 25) {
   const out = [];
+  const cosMin = Math.cos((maxAng * Math.PI) / 180);
   for (let i = 0; i < P.xs.length; i++) {
     if (active && !active[i]) continue;
     const rx = P.xs[i] - L.cx, ry = P.ys[i] - L.cy;
     const t = rx * L.dx + ry * L.dy;
     if (t < tmin || t > tmax) continue;
-    if (Math.abs(-rx * L.dy + ry * L.dx) <= band) out.push(i);
+    if (Math.abs(-rx * L.dy + ry * L.dx) > band) continue;
+    if (P.nx && -L.dy * P.nx[i] + L.dx * P.ny[i] < cosMin) continue;
+    out.push(i);
   }
   return out;
 }
@@ -174,40 +164,47 @@ function extent(P, L, idx) {
   return [a, b];
 }
 
-// Sequential Hough transform with least-squares refinement.
-export function detectSegments(P, { minLen = 1.0, maxGap = 0.3, maxLines = 40, maxWidth = 0.2 } = {}) {
+// Sequential Hough transform on edge points (each votes only near its own normal
+// direction, over the full circle so that the two edges of a line are separate),
+// with least-squares refinement. Segments: {a, b, len, rms, n: [nx, ny] dark -> light}.
+export function detectSegments(P, { minLen = 1.0, maxGap = 0.3, maxLines = 80, maxRms = 0.04, spread = 10 } = {}) {
   const np = P.xs.length, cell = P.cell || 0.05;
   if (np < 10) return [];
-  const K = 360;
+  const K = 720, KS = Math.round((spread / 360) * K);
   const cs = new Float32Array(K), sn = new Float32Array(K);
-  for (let k = 0; k < K; k++) { cs[k] = Math.cos((k * Math.PI) / K); sn[k] = Math.sin((k * Math.PI) / K); }
+  for (let k = 0; k < K; k++) { cs[k] = Math.cos((2 * k * Math.PI) / K); sn[k] = Math.sin((2 * k * Math.PI) / K); }
   let cx = 0, cy = 0;
   for (let i = 0; i < np; i++) { cx += P.xs[i]; cy += P.ys[i]; }
   cx /= np; cy /= np;
   let rmax = 0;
   for (let i = 0; i < np; i++) rmax = Math.max(rmax, Math.hypot(P.xs[i] - cx, P.ys[i] - cy));
-  const nr = Math.ceil((2 * rmax) / cell) + 2;
+  const nr = Math.ceil((2 * rmax) / cell) + 3;
   const acc = new Int32Array(K * nr);
   const active = new Uint8Array(np).fill(1);
+  const kOf = new Int32Array(np);
+  for (let i = 0; i < np; i++) kOf[i] = Math.round((((Math.atan2(P.ny[i], P.nx[i]) / (2 * Math.PI)) * K) % K + K) % K);
   const vote = (i, s) => {
     const x = P.xs[i] - cx, y = P.ys[i] - cy;
-    for (let k = 0; k < K; k++) acc[k * nr + Math.round((x * cs[k] + y * sn[k] + rmax) / cell)] += s;
+    for (let d = -KS; d <= KS; d++) {
+      const k = (kOf[i] + d + K) % K;
+      acc[k * nr + Math.round((x * cs[k] + y * sn[k] + rmax) / cell) + 1] += s;
+    }
   };
   for (let i = 0; i < np; i++) vote(i, 1);
   const erase = (idx) => { for (const i of idx) if (active[i]) { active[i] = 0; vote(i, -1); } };
   const minVotes = Math.max(8, Math.round((0.7 * minLen) / cell));
   const segs = [];
-  for (let iter = 0; iter < 400 && segs.length < maxLines; iter++) {
+  for (let iter = 0; iter < 600 && segs.length < maxLines; iter++) {
     let best = 0, bi = -1;
     for (let i = 0; i < acc.length; i++) if (acc[i] > best) { best = acc[i]; bi = i; }
     if (best < minVotes) break;
-    const k = Math.floor(bi / nr), rho = (bi % nr) * cell - rmax;
-    // Hough line in absolute coordinates
-    const L0 = { cx: cx + rho * cs[k], cy: cy + rho * sn[k], dx: -sn[k], dy: cs[k] };
+    const k = Math.floor(bi / nr), rho = ((bi % nr) - 1) * cell - rmax;
+    // Hough line in absolute coordinates; its normal (cs, sn) = (-dy, dx)
+    const L0 = { cx: cx + rho * cs[k], cy: cy + rho * sn[k], dx: sn[k], dy: -cs[k] };
     const band = select(P, L0, 1.5 * cell, -Infinity, Infinity, active);
     if (!band.length) { acc[bi] = 0; continue; }
     // longest run along the line with gaps <= maxGap
-    const ts = band.map((i) => [(P.xs[i] - L0.cx) * L0.dx + (P.ys[i] - L0.cy) * L0.dy, i]).sort((a, b) => a[0] - b[0]);
+    const ts = band.map((i) => [(P.xs[i] - L0.cx) * L0.dx + (P.ys[i] - L0.cy) * L0.dy, i]).sort((p, q) => p[0] - q[0]);
     let bestRun = null, start = 0;
     for (let j = 1; j <= ts.length; j++) {
       if (j === ts.length || ts[j][0] - ts[j - 1][0] > maxGap) {
@@ -219,18 +216,16 @@ export function detectSegments(P, { minLen = 1.0, maxGap = 0.3, maxLines = 40, m
     let L = fitLine(P, runIdx);
     let support = runIdx;
     if (L) {
-      // refit on the points close to the refined line within the run
       const [ta, tb] = extent(P, L, runIdx);
-      support = select(P, L, 2 * cell, ta - maxGap, tb + maxGap, active);
-      L = fitLine(P, support) || L;
+      support = select(P, L, 1.5 * cell, ta - maxGap, tb + maxGap, active);
+      L = (support.length >= 3 && fitLine(P, support)) || L;
     }
     const [ta, tb] = L ? extent(P, L, support) : [0, 0];
-    const sa = L && [L.cx + ta * L.dx, L.cy + ta * L.dy], sb = L && [L.cx + tb * L.dx, L.cy + tb * L.dy];
-    if (L && tb - ta >= minLen && L.rms <= maxWidth / 2 && isPaintLine(P, sa, sb)) {
-      segs.push({ a: sa, b: sb, len: tb - ta, rms: L.rms, n: support.length });
-      erase(select(P, L, Math.max(0.2, 2 * cell), ta - 0.1, tb + 0.1, active));
+    if (L && tb - ta >= minLen && L.rms <= maxRms) {
+      segs.push({ a: [L.cx + ta * L.dx, L.cy + ta * L.dy], b: [L.cx + tb * L.dx, L.cy + tb * L.dy], len: tb - ta, rms: L.rms, count: support.length, n: [-L.dy, L.dx] });
+      erase(select(P, L, 2 * cell, ta - 0.1, tb + 0.1, active));
     } else if (L) {
-      erase([...runIdx, ...select(P, L, 2 * cell, ta - 0.1, tb + 0.1, active)]);
+      erase([...runIdx, ...select(P, L, cell, ta - 0.1, tb + 0.1, active)]);
     } else {
       erase(runIdx);
     }
@@ -238,55 +233,155 @@ export function detectSegments(P, { minLen = 1.0, maxGap = 0.3, maxLines = 40, m
   return segs;
 }
 
-// Refine a rough ground segment [A, B] against the paint points nearby.
-export function snapSegment(P, A, B, { corridor = 0.5, minCover = 0.4 } = {}) {
+// ---------------------------------------------------------------- snapping a rough line
+// Straight edges near the rough ground segment A-B: a small Hough search around the drawn
+// direction, for both polarities. Returns [{off, score, pol, L}] (off: signed distance
+// from A-B, pol: +1 if the edge gets lighter towards the left of A->B, -1 otherwise).
+export function edgeCandidates(P, A, B, { corridor = 0.4 } = {}) {
   const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
-  if (len < 0.05 || !P.xs.length) return null;
-  const seed = { cx: A[0], cy: A[1], dx: (B[0] - A[0]) / len, dy: (B[1] - A[1]) / len };
-  // t range always relative to the seed, so the snapped segment keeps the drawn extent
-  const inRange = (i) => {
-    const t = (P.xs[i] - seed.cx) * seed.dx + (P.ys[i] - seed.cy) * seed.dy;
-    return t >= -0.2 && t <= len + 0.2;
-  };
-  const near = select(P, seed, corridor).filter(inRange);
-  if (near.length < 6) return null;
-  // strongest straight line in the corridor (small Hough search around the drawn
-  // direction), so other paint nearby (a checkerboard, a parallel line) does not pull it
-  const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2, bin = 0.04, nb = Math.ceil((2 * corridor + 0.5) / bin);
+  if (len < 0.05 || !P.xs.length) return [];
+  const ux = (B[0] - A[0]) / len, uy = (B[1] - A[1]) / len;
+  const mx = (A[0] + B[0]) / 2, my = (A[1] + B[1]) / 2;
+  const near = [];
+  for (let i = 0; i < P.xs.length; i++) {
+    const rx = P.xs[i] - mx, ry = P.ys[i] - my;
+    if (Math.abs(rx * ux + ry * uy) > len / 2 + 0.1 || Math.abs(-rx * uy + ry * ux) > corridor + 0.1) continue;
+    if (Math.abs(-uy * P.nx[i] + ux * P.ny[i]) < 0.8) continue; // edge must run roughly along A-B
+    near.push(i);
+  }
+  if (near.length < 6) return [];
+  const bin = 0.02, nb = Math.ceil((2 * corridor + 0.6) / bin);
   const maxAng = Math.min(10, Math.max(3, (Math.atan2(corridor, len / 2) * 180) / Math.PI + 1));
-  let best = null;
-  for (let ang = -maxAng; ang <= maxAng + 1e-9; ang += 0.5) {
-    const r = (ang * Math.PI) / 180, c = Math.cos(r), sn = Math.sin(r);
-    const dx = seed.dx * c - seed.dy * sn, dy = seed.dx * sn + seed.dy * c;
-    const h = new Float64Array(nb);
-    for (const i of near) {
-      const off = -(P.xs[i] - mx) * dy + (P.ys[i] - my) * dx;
-      const k = Math.floor((off + corridor + 0.25) / bin);
-      if (k >= 0 && k < nb) h[k] += P.ws[i];
+  const out = [];
+  for (const pol of [1, -1]) {
+    let best = null;
+    const hs = [];
+    for (let ang = -maxAng; ang <= maxAng + 1e-9; ang += 0.5) {
+      const r = (ang * Math.PI) / 180, c = Math.cos(r), s = Math.sin(r);
+      const dx = ux * c - uy * s, dy = ux * s + uy * c;
+      const h = new Float64Array(nb);
+      for (const i of near) {
+        if (pol * (-dy * P.nx[i] + dx * P.ny[i]) < 0.9) continue;
+        const off = -(P.xs[i] - mx) * dy + (P.ys[i] - my) * dx;
+        const kk = Math.floor((off + corridor + 0.3) / bin);
+        if (kk >= 0 && kk < nb) h[kk] += P.ws[i];
+      }
+      const sm = new Float64Array(nb);
+      for (let kk = 1; kk < nb - 1; kk++) sm[kk] = h[kk - 1] + h[kk] + h[kk + 1];
+      hs.push({ sm, dx, dy });
+      for (let kk = 1; kk < nb - 1; kk++) if (!best || sm[kk] > best.v) best = { v: sm[kk] };
     }
-    for (let k = 1; k < nb - 1; k++) {
-      const v = h[k - 1] + h[k] + h[k + 1];
-      if (!best || v > best.v) best = { v, dx, dy, off: (k + 0.5) * bin - corridor - 0.25 };
+    if (!best || best.v <= 0) continue;
+    // local maxima over (angle, offset) with at least 25 % of the strongest
+    for (let a = 0; a < hs.length; a++) {
+      const { sm, dx, dy } = hs[a];
+      for (let kk = 1; kk < nb - 1; kk++) {
+        const v = sm[kk];
+        if (v < 0.25 * best.v) continue;
+        let isMax = true;
+        for (let da = -2; da <= 2 && isMax; da++) for (let dk = -3; dk <= 3; dk++) {
+          const h2 = hs[a + da];
+          if (!h2 || (da === 0 && dk === 0)) continue;
+          const w = h2.sm[kk + dk];
+          if (w > v || (w === v && (da < 0 || (da === 0 && dk < 0)))) { isMax = false; break; }
+        }
+        if (!isMax) continue;
+        const off = (kk + 0.5) * bin - corridor - 0.3;
+        if (Math.abs(off) > corridor) continue;
+        const sdx = pol * dx, sdy = pol * dy; // line direction with (-dy, dx) = dark -> light
+        out.push({ off, score: v, pol, L: { cx: mx - off * dy, cy: my + off * dx, dx: sdx, dy: sdy } });
+      }
     }
   }
-  let L = { cx: mx - best.off * best.dy, cy: my + best.off * best.dx, dx: best.dx, dy: best.dy };
-  for (const band of [0.12, 0.08]) {
+  return out;
+}
+
+// Least-squares edge line near candidate c, clipped to the extent of A-B that has support.
+export function fitCandidate(P, A, B, c, { minCover = 0.4 } = {}) {
+  const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
+  const ux = (B[0] - A[0]) / len, uy = (B[1] - A[1]) / len;
+  const inRange = (i) => { const t = (P.xs[i] - A[0]) * ux + (P.ys[i] - A[1]) * uy; return t >= -0.2 && t <= len + 0.2; };
+  let L = c.L;
+  for (const band of [0.08, 0.05]) {
     const idx = select(P, L, band).filter(inRange);
     if (idx.length < 6) return null;
-    const F = fitLine(P, idx);
-    if (!F) return null;
-    if (F.dx * seed.dx + F.dy * seed.dy < 0) { F.dx = -F.dx; F.dy = -F.dy; }
-    L = F;
+    L = fitLine(P, idx) || L;
   }
-  const support = select(P, L, 0.12);
+  const support = select(P, L, 0.06).filter(inRange);
+  if (support.length < 6) return null;
   const proj = (Q) => (Q[0] - L.cx) * L.dx + (Q[1] - L.cy) * L.dy;
-  let [ta, tb] = extent(P, L, support.filter((i) => {
-    const t = (P.xs[i] - seed.cx) * seed.dx + (P.ys[i] - seed.cy) * seed.dy;
-    return t >= -0.2 && t <= len + 0.2;
-  }));
-  ta = Math.max(ta, proj(A)); tb = Math.min(tb, proj(B));
+  let [ta, tb] = extent(P, L, support);
+  const pa = proj(A), pb = proj(B);
+  ta = Math.max(ta, Math.min(pa, pb)); tb = Math.min(tb, Math.max(pa, pb));
   if (!(tb - ta >= Math.min(minCover, 0.5 * len))) return null;
-  return [[L.cx + ta * L.dx, L.cy + ta * L.dy], [L.cx + tb * L.dx, L.cy + tb * L.dy]];
+  let a = [L.cx + ta * L.dx, L.cy + ta * L.dy], b = [L.cx + tb * L.dx, L.cy + tb * L.dy];
+  if ((b[0] - a[0]) * ux + (b[1] - a[1]) * uy < 0) [a, b] = [b, a];
+  return { a, b, len: tb - ta, n: [-L.dy, L.dx] };
+}
+
+// ---------------------------------------------------------------- refinement in the image
+// Moves a ground edge segment onto the strongest dark -> light transition in the camera's
+// own image (sub-pixel), then refits it on the ground. Much finer than the 5 cm raster.
+// lum: luminance(image); seg: {a, b, n}; returns a new segment or the input if unsure.
+export function refineInImage(cam, lum, seg, groundZ = 0, { searchM = 0.08, maxSamples = 60 } = {}) {
+  const sx = lum.w / cam.width, sy = lum.h / cam.height;
+  const R = cam.R, C = cam.C;
+  const toPx = (x, y) => {
+    const dx = x - C[0], dy = y - C[1], dz = groundZ - C[2];
+    const q = projectCam(cam, [R[0] * dx + R[3] * dy + R[6] * dz, R[1] * dx + R[4] * dy + R[7] * dz, R[2] * dx + R[5] * dy + R[8] * dz]);
+    return q ? [q[0] * sx - 0.5, q[1] * sy - 0.5] : null;
+  };
+  const toGround = (u, v) => pixelToGround(cam, (u + 0.5) / sx, (v + 0.5) / sy, groundZ);
+  const at = (u, v) => (u < 0 || v < 0 || u > lum.w - 2 || v > lum.h - 2 ? NaN : bilinear(lum, u, v));
+  const len = Math.hypot(seg.b[0] - seg.a[0], seg.b[1] - seg.a[1]);
+  const N = Math.max(5, Math.min(maxSamples, Math.round(len / 0.05)));
+  const [nx, ny] = seg.n;
+  const pts = [];
+  for (let s = 0; s < N; s++) {
+    const t = (s + 0.5) / N;
+    const gx = seg.a[0] + (seg.b[0] - seg.a[0]) * t, gy = seg.a[1] + (seg.b[1] - seg.a[1]) * t;
+    const p0 = toPx(gx, gy), p1 = toPx(gx + nx * searchM, gy + ny * searchM);
+    if (!p0 || !p1) continue;
+    let du = p1[0] - p0[0], dv = p1[1] - p0[1];
+    const span = Math.hypot(du, dv); // pixels for searchM metres across the edge
+    if (span < 0.5) continue;
+    du /= span; dv /= span;
+    const S = Math.min(12, Math.max(2, span)), step = 0.25;
+    let bestD = -Infinity, bestK = 0;
+    const D = [];
+    for (let k = 0, o = -S; o <= S + 1e-9; o += step, k++) {
+      // derivative across the edge, dark -> light along +n
+      const d = at(p0[0] + du * (o + 0.75), p0[1] + dv * (o + 0.75)) - at(p0[0] + du * (o - 0.75), p0[1] + dv * (o - 0.75));
+      D.push(d);
+      if (d > bestD) { bestD = d; bestK = k; }
+    }
+    if (!(bestD > 0.03) || bestK === 0 || bestK === D.length - 1) continue;
+    const den = D[bestK - 1] - 2 * D[bestK] + D[bestK + 1];
+    const sub = den < 0 ? (0.5 * (D[bestK - 1] - D[bestK + 1])) / den : 0;
+    const o = -S + (bestK + sub) * step;
+    const g = toGround(p0[0] + du * o, p0[1] + dv * o);
+    if (g) pts.push([g[0], g[1], bestD]);
+  }
+  if (pts.length < Math.max(4, 0.4 * N)) return seg;
+  // robust line fit: drop points far from the first fit, refit
+  const fit = (ps) => {
+    const P = { xs: ps.map((p) => p[0]), ys: ps.map((p) => p[1]), ws: ps.map((p) => p[2]), nx: ps.map(() => nx), ny: ps.map(() => ny) };
+    return fitLine(P, ps.map((_, i) => i));
+  };
+  let L = fit(pts);
+  for (let it = 0; it < 2 && L; it++) {
+    const r = pts.map((p) => Math.abs(-(p[0] - L.cx) * L.dy + (p[1] - L.cy) * L.dx));
+    const med = [...r].sort((p, q) => p - q)[r.length >> 1];
+    const keep = pts.filter((_, i) => r[i] <= Math.max(0.01, 3 * med));
+    if (keep.length < 4) break;
+    L = fit(keep);
+  }
+  if (!L) return seg;
+  // keep the segment's extent, projected onto the refined line; reject big jumps
+  const pr = (Q) => (Q[0] - L.cx) * L.dx + (Q[1] - L.cy) * L.dy;
+  const a = [L.cx + pr(seg.a) * L.dx, L.cy + pr(seg.a) * L.dy], b = [L.cx + pr(seg.b) * L.dx, L.cy + pr(seg.b) * L.dy];
+  if (Math.hypot(a[0] - seg.a[0], a[1] - seg.a[1]) > 2 * searchM + 0.05 || Math.hypot(b[0] - seg.b[0], b[1] - seg.b[1]) > 2 * searchM + 0.05) return seg;
+  return { ...seg, a, b, n: [-L.dy, L.dx], refined: true };
 }
 
 // ---------------------------------------------------------------- cross-camera matching
@@ -304,7 +399,9 @@ function relation(s, o) {
   const tm = lo <= hi ? (lo + hi) / 2 : (t0 + t1) / 2;
   const f = (tm - t(o.a)) / ((t(o.b) - t(o.a)) || 1);
   const pm = [o.a[0] + (o.b[0] - o.a[0]) * f, o.a[1] + (o.b[1] - o.a[1]) * f];
-  return { angle, dist: perp(pm), gap };
+  // edges: the light side must be on the same side in both cameras
+  const samePol = !s.n || !o.n || s.n[0] * o.n[0] + s.n[1] * o.n[1] > 0;
+  return { angle, dist: perp(pm), gap, samePol };
 }
 
 // segsPerCam: array (per camera index) of segments {a, b, len}. Returns groups: Map camIdx -> seg
@@ -318,7 +415,7 @@ export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 
     const g = new Map([[s.cam, s]]);
     for (let c = 0; c < segsPerCam.length; c++) {
       if (c === s.cam) continue;
-      const ok = (r) => r.angle <= angTol && r.dist <= distTol && r.gap <= gapTol;
+      const ok = (r) => r.angle <= angTol && r.dist <= distTol && r.gap <= gapTol && r.samePol;
       const cands = all.filter((o) => o.cam === c && !o.used)
         .map((o) => ({ o, r: relation(s, o) }))
         // must agree with the seed and with every camera already in the group

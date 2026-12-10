@@ -4,7 +4,7 @@ import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3,
 } from './camera.js';
-import { imageRGBA, luminance, groundRaster, ridgePoints, detectSegments, matchSegments, snapSegment } from './lines.js';
+import { imageRGBA, luminance, groundRaster, edgePoints, detectSegments, matchSegments, edgeCandidates, fitCandidate, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial } from './ground.js';
@@ -1244,7 +1244,7 @@ function onLinesChanged(full) {
 
 // ---------------------------------------------------------------- line detection, BEV drawing, auto-calibration
 const detCache = new Map();
-// paint points of one camera's own ground projection (cached per calibration state)
+// edge points of one camera's own ground projection (cached per calibration state)
 function detection(c) {
   if (!c.imageKey) return null;
   const im = state.images.get(c.imageKey);
@@ -1254,7 +1254,7 @@ function detection(c) {
   const hit = detCache.get(cam.name);
   if (hit && hit.key === key && hit.source === im.source) return hit.P;
   const raster = groundRaster(cam, luminance(im.source), { range, cell: 0.05, groundZ: state.settings.groundZ });
-  const P = ridgePoints(raster);
+  const P = edgePoints(raster);
   detCache.set(cam.name, { key, source: im.source, P });
   return P;
 }
@@ -1276,7 +1276,9 @@ function proposeLines(tol) {
     const made = [];
     for (const [ci, seg] of group) {
       const cam = usable[ci].cam;
-      const a = worldToPixel(cam, [seg.a[0], seg.a[1], g]), b = worldToPixel(cam, [seg.b[0], seg.b[1], g]);
+      const im = state.images.get(usable[ci].imageKey);
+      const s = refineInImage(cam, luminance(im.source), seg, g);
+      const a = worldToPixel(cam, [s.a[0], s.a[1], g]), b = worldToPixel(cam, [s.b[0], s.b[1], g]);
       if (a && b && inImage(cam, a, 1) && inImage(cam, b, 1)) {
         made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
       }
@@ -1442,13 +1444,36 @@ function linesFromGround(A, B) {
   const snap = $('bev-snap').checked;
   const g = state.settings.groundZ;
   const made = [], noPaint = [];
+  const views = [];
   for (const c of state.cams) {
     if (!c.imageKey || !c.visible) continue;
     const part = visiblePart(c, A, B);
     if (!part) continue;
+    let cands = [];
+    if (snap) {
+      // strong edges (light/dark transitions) near the drawn line, in this camera
+      cands = edgeCandidates(detection(c), part[0], part[1], { corridor: state.settings.matchTol });
+      const top = Math.max(0, ...cands.map((x) => x.score));
+      cands = cands.filter((x) => x.score >= 0.3 * top).sort((p, q) => Math.abs(p.off) - Math.abs(q.off));
+    }
+    views.push({ c, part, cands });
+  }
+  // every camera snaps to the same side of the paint: the side that most cameras find
+  // closest to the drawn line (lighter to the left or to the right of the drawing direction)
+  const votes = { 1: 0, '-1': 0 };
+  for (const v of views) if (v.cands.length) votes[v.cands[0].pol] += 1 + 0.001 * v.cands[0].score;
+  const pol = votes['-1'] > votes[1] ? -1 : 1;
+  for (const { c, part, cands } of views) {
     let seg = part;
     if (snap) {
-      seg = snapSegment(detection(c), part[0], part[1], { corridor: state.settings.matchTol });
+      seg = null;
+      for (const cand of cands.filter((x) => x.pol === pol)) {
+        const f = fitCandidate(detection(c), part[0], part[1], cand);
+        if (!f) continue;
+        const r = refineInImage(c.cam, luminance(state.images.get(c.imageKey).source), f, g);
+        seg = [r.a, r.b];
+        break;
+      }
       if (!seg) { noPaint.push(c.cam.name); continue; }
     }
     const a = worldToPixel(c.cam, [seg[0][0], seg[0][1], g]), b = worldToPixel(c.cam, [seg[1][0], seg[1][1], g]);
@@ -1456,14 +1481,14 @@ function linesFromGround(A, B) {
     made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
   }
   if (!made.length) {
-    status(noPaint.length ? `No painted line found near the drawn line (${noPaint.join(', ')}). Draw closer to the paint, or turn off snapping.` : 'No camera sees that line.', 'err');
+    status(noPaint.length ? `No light/dark edge found near the drawn line (${noPaint.join(', ')}). Draw closer to the paint, or turn off snapping.` : 'No camera sees that line.', 'err');
     return;
   }
   state.lines = state.lines.filter((l) => !(l.label === label && made.some((m) => m.camera === l.camera)));
   state.lines.push(...made);
   state.selectedLabel = label;
   $('line-label').value = nextLabel();
-  status(`${label}: ${made.map((m) => m.camera).join(', ')}${noPaint.length ? ` · no paint found in ${noPaint.join(', ')}` : ''}`, 'ok');
+  status(`${label}: ${made.map((m) => m.camera).join(', ')}${noPaint.length ? ` · no edge found in ${noPaint.join(', ')}` : ''}`, 'ok');
   onLinesChanged(true);
 }
 
