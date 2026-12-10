@@ -1,0 +1,175 @@
+// Auto-calibration: adjust the nudges of unlocked cameras so that lines with the
+// same label project onto the same ground line. Levenberg-Marquardt with a Huber
+// loss and a weak prior that keeps weakly constrained parameters near their start.
+import { nudgedPose, unprojectCam } from './camera.js';
+
+export const PARAMS = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
+const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2 }; // prior scale (deg / m)
+const STEP = { yaw: 1e-3, pitch: 1e-3, roll: 1e-3, x: 1e-4, y: 1e-4, z: 1e-4 };
+const PRIOR_W = 0.01; // a parameter one sigma away costs as much as 1 cm of misalignment
+
+function groundPoint(ray, R, C, g) {
+  const dx = R[0] * ray[0] + R[1] * ray[1] + R[2] * ray[2];
+  const dy = R[3] * ray[0] + R[4] * ray[1] + R[5] * ray[2];
+  const dz = R[6] * ray[0] + R[7] * ray[1] + R[8] * ray[2];
+  if (Math.abs(dz) < 1e-9) return null;
+  const s = (g - C[2]) / dz;
+  if (s <= 0) return null;
+  return [C[0] + dx * s, C[1] + dy * s];
+}
+
+// signed distance of p to the infinite line through a, b
+function sdist(p, a, b) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+  return (dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L;
+}
+
+function solve(A, b) {
+  // Gaussian elimination with partial pivoting (A is small and symmetric positive definite)
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c;
+    for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    [M[c], M[p]] = [M[p], M[c]];
+    const d = M[c][c];
+    if (Math.abs(d) < 1e-18) return null;
+    for (let r = c + 1; r < n; r++) {
+      const f = M[r][c] / d;
+      if (f) for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k];
+    }
+  }
+  const x = new Array(n).fill(0);
+  for (let r = n - 1; r >= 0; r--) {
+    let s = M[r][n];
+    for (let k = r + 1; k < n; k++) s -= M[r][k] * x[k];
+    x[r] = s / M[r][r];
+  }
+  return x;
+}
+
+/**
+ * cams:  [{ cam, locked }]  (cam has baseR, baseC, nudge, intrinsics)
+ * lines: [{ camera, label, a:[u,v], b:[u,v] }]
+ * free:  { yaw: true, pitch: true, ... } which nudges may change
+ * returns { ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
+ */
+export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60 }) {
+  const freeKeys = PARAMS.filter((k) => free[k]);
+  if (!freeKeys.length) return { ok: false, message: 'Select at least one parameter to optimise.' };
+  const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
+  // observations: rays are independent of the extrinsics, so compute them once
+  const obs = [];
+  for (const l of lines) {
+    const i = idxOf.get(l.camera);
+    if (i == null) continue;
+    const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = unprojectCam(cams[i].cam, l.b[0], l.b[1]);
+    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb });
+  }
+  const byLabel = new Map();
+  for (const o of obs) { if (!byLabel.has(o.label)) byLabel.set(o.label, []); byLabel.get(o.label).push(o); }
+  const pairs = [];
+  for (const list of byLabel.values()) {
+    for (let p = 0; p < list.length; p++) for (let q = p + 1; q < list.length; q++) {
+      const A = list[p], B = list[q];
+      if (A.cam === B.cam) continue;
+      if (cams[A.cam].locked && cams[B.cam].locked) continue;
+      pairs.push([A, B]);
+    }
+  }
+  if (!cams.some((c) => c.locked)) return { ok: false, message: 'Lock at least one camera you trust (🔒) to act as the reference.' };
+  // which unlocked cameras are connected (through lines) to a locked one?
+  const adj = cams.map(() => new Set());
+  for (const list of byLabel.values()) for (const A of list) for (const B of list) if (A.cam !== B.cam) adj[A.cam].add(B.cam);
+  const reach = new Set(cams.map((c, i) => (c.locked ? i : -1)).filter((i) => i >= 0));
+  const stack = [...reach];
+  while (stack.length) { const i = stack.pop(); for (const j of adj[i]) if (!reach.has(j)) { reach.add(j); stack.push(j); } }
+  const movable = cams.map((c, i) => i).filter((i) => !cams[i].locked && reach.has(i));
+  const unconnected = cams.map((c, i) => i).filter((i) => !cams[i].locked && !reach.has(i)).map((i) => cams[i].cam.name);
+  if (!movable.length) return { ok: false, message: 'No unlocked camera shares a line label with a locked camera.', unconnected };
+
+  // parameter vector
+  const slots = [];
+  for (const i of movable) for (const k of freeKeys) slots.push({ i, k });
+  const x0 = slots.map(({ i, k }) => cams[i].cam.nudge[k]);
+  const poseCache = new Map();
+  const pose = (i, x) => {
+    if (cams[i].locked || !movable.includes(i)) {
+      if (!poseCache.has(i)) poseCache.set(i, { R: cams[i].cam.R, C: cams[i].cam.C });
+      return poseCache.get(i);
+    }
+    const n = { ...cams[i].cam.nudge };
+    slots.forEach((s, j) => { if (s.i === i) n[s.k] = x[j]; });
+    return nudgedPose(cams[i].cam.baseR, cams[i].cam.baseC, n);
+  };
+  const residuals = (x) => {
+    const P = new Map();
+    const get = (i) => { if (!P.has(i)) P.set(i, pose(i, x)); return P.get(i); };
+    const r = [];
+    for (const [A, B] of pairs) {
+      const pa = get(A.cam), pb = get(B.cam);
+      const a0 = groundPoint(A.ra, pa.R, pa.C, groundZ), a1 = groundPoint(A.rb, pa.R, pa.C, groundZ);
+      const b0 = groundPoint(B.ra, pb.R, pb.C, groundZ), b1 = groundPoint(B.rb, pb.R, pb.C, groundZ);
+      if (!a0 || !a1 || !b0 || !b1) { r.push(1, 1, 1, 1); continue; } // pushed far off: strongly penalised
+      r.push(sdist(b0, a0, a1), sdist(b1, a0, a1), sdist(a0, b0, b1), sdist(a1, b0, b1));
+    }
+    return r;
+  };
+  const nData = pairs.length * 4;
+  const priorRes = (x) => slots.map(({ k }, j) => (PRIOR_W * (x[j] - x0[j])) / SIGMA[k]);
+  const robustW = (r) => r.map((v) => (Math.abs(v) <= huber ? 1 : huber / Math.abs(v)));
+  const cost = (r, w) => r.reduce((s, v, i) => s + w[i] * v * v, 0);
+  const rms = (r) => Math.sqrt(r.reduce((s, v) => s + v * v, 0) / Math.max(1, r.length));
+
+  let x = x0.slice();
+  let r = residuals(x);
+  const before = rms(r);
+  let lambda = 1e-3, it = 0, converged = false;
+  for (; it < maxIter && !converged; it++) {
+    const w = robustW(r);
+    const full = [...r, ...priorRes(x)];
+    const W = [...w, ...priorRes(x).map(() => 1)];
+    const c0 = cost(full, W);
+    // numeric Jacobian (forward differences)
+    const J = slots.map(({ k }, j) => {
+      const xp = x.slice(); xp[j] += STEP[k];
+      const rp = [...residuals(xp), ...priorRes(xp)];
+      return rp.map((v, m) => (v - full[m]) / STEP[k]);
+    }); // J[j][m]
+    const n = slots.length;
+    const H = Array.from({ length: n }, () => new Array(n).fill(0));
+    const g = new Array(n).fill(0);
+    for (let a = 0; a < n; a++) {
+      for (let m = 0; m < full.length; m++) g[a] += J[a][m] * W[m] * full[m];
+      for (let b = a; b < n; b++) {
+        let s = 0;
+        for (let m = 0; m < full.length; m++) s += J[a][m] * W[m] * J[b][m];
+        H[a][b] = H[b][a] = s;
+      }
+    }
+    let improved = false;
+    for (let tries = 0; tries < 10; tries++) {
+      const A = H.map((row, a) => row.map((v, b) => (a === b ? v * (1 + lambda) + 1e-12 : v)));
+      const d = solve(A, g.map((v) => -v));
+      if (!d) { lambda *= 10; continue; }
+      const xn = x.map((v, j) => v + d[j]);
+      const rn = residuals(xn);
+      const cn = cost([...rn, ...priorRes(xn)], W);
+      if (cn < c0) {
+        const small = Math.max(...d.map((v, j) => Math.abs(v) / STEP[slots[j].k])) < 1;
+        x = xn; r = rn; lambda = Math.max(1e-7, lambda / 3); improved = true;
+        if (small || (c0 - cn) / c0 < 1e-10) converged = true;
+        break;
+      }
+      lambda *= 10;
+    }
+    if (!improved) break;
+  }
+  const nudges = new Map();
+  for (const i of movable) {
+    const n = { ...cams[i].cam.nudge };
+    slots.forEach((s, j) => { if (s.i === i) n[s.k] = Math.round(x[j] * 1e6) / 1e6; });
+    nudges.set(i, n);
+  }
+  // per-camera residual after optimisation
+  return { ok: true, nudges, before, after: rms(r), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
+}

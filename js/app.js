@@ -2,8 +2,10 @@ import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
-  worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, M3,
+  worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3,
 } from './camera.js';
+import { imageRGBA, luminance, groundRaster, ridgePoints, detectSegments, matchSegments, snapSegment } from './lines.js';
+import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial } from './ground.js';
 
@@ -24,10 +26,14 @@ const state = {
   selectedLine: null,
   activeCam: 0,
   hover: null,
+  drawMode: false,
+  bevDraw: null,
+  pendingLocked: null,
   calibRootText: '',
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
+    imgMode: 'raw', rectFov: 120, matchTol: 0.4,
   },
 };
 
@@ -367,6 +373,14 @@ function drawOverlay(rects, dpr) {
         if (p) tag(ctx, c.cam.name, p[0], p[1] - 14, c.color, '#0b0d12cc');
       }
     }
+    // line being drawn on the bird's-eye view
+    if (k === '2d' && state.bevDraw) {
+      const s = projSeg([state.bevDraw.a[0], state.bevDraw.a[1], g], [state.bevDraw.b[0], state.bevDraw.b[1], g], cam, r);
+      if (s) {
+        ctx.setLineDash([6, 4]); ctx.strokeStyle = '#fff'; ctx.lineWidth = 2;
+        ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke(); ctx.setLineDash([]);
+      }
+    }
     // hover cross in the 2D view
     if (k === '2d' && state.hover) {
       const p = projPt(state.hover, cam, r);
@@ -486,9 +500,11 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
   state.cams = parsed.cameras.map((cam, i) => {
     const prev = old[cam.name];
     if (keepNudges && prev) { cam.nudge = { ...prev.cam.nudge }; cam.intrNudge = { ...prev.cam.intrNudge }; applyNudge(cam); }
-    return { cam, color: COLORS[i % COLORS.length], visible: prev ? prev.visible : true, imageKey: null, texture: null, open: prev?.open || false };
+    const locked = state.pendingLocked ? state.pendingLocked.has(cam.name) : !!prev?.locked;
+    return { cam, color: COLORS[i % COLORS.length], visible: prev ? prev.visible : true, locked, imageKey: null, texture: null, open: prev?.open || false };
   });
   for (const p of Object.values(old)) p.texture?.dispose();
+  state.pendingLocked = null;
   state.calibRootText = text;
   state.settings.groundZ = parsed.groundHeight;
   $('set-ground').value = parsed.groundHeight;
@@ -682,11 +698,18 @@ function applySettings(s) {
   if (s.layout) setLayout(s.layout);
   if (s.camA != null) pendingAB.a = s.camA;
   if (s.camB != null) pendingAB.b = s.camB;
+  if (Array.isArray(s.locked)) {
+    state.pendingLocked = new Set(s.locked.map(String));
+    for (const c of state.cams) c.locked = state.pendingLocked.has(c.cam.name);
+  }
 }
 const pendingAB = { a: null, b: null };
 function shareableSettings() {
   const s = state.settings;
-  return { blend: s.blend, maxRange: s.maxRange, up: s.up, layout: s.layout, thrAngle: s.thrAngle, thrDist: s.thrDist, camA: state.cams[s.camA]?.cam.name, camB: state.cams[s.camB]?.cam.name };
+  return {
+    blend: s.blend, maxRange: s.maxRange, up: s.up, layout: s.layout, thrAngle: s.thrAngle, thrDist: s.thrDist,
+    camA: state.cams[s.camA]?.cam.name, camB: state.cams[s.camB]?.cam.name, locked: state.cams.filter((c) => c.locked).map((c) => c.cam.name),
+  };
 }
 
 // ---------------------------------------------------------------- camera list UI
@@ -707,7 +730,7 @@ function camMeta(c) {
     ${warns.map((w) => `<br><span class="w">⚠ ${esc(w)}</span>`).join('')}`;
 }
 
-function sliderRow(grid, label, unit, range, step, get, set) {
+function sliderRow(grid, label, unit, range, step, get, set, disabled = false) {
   const lab = document.createElement('span'); lab.textContent = label; lab.title = unit;
   const sl = document.createElement('input'); sl.type = 'range'; sl.min = -range; sl.max = range; sl.step = step; sl.value = get();
   const num = document.createElement('input'); num.type = 'number'; num.step = step; num.value = get(); num.title = unit;
@@ -715,6 +738,7 @@ function sliderRow(grid, label, unit, range, step, get, set) {
   sl.addEventListener('input', () => apply(sl.value));
   num.addEventListener('change', () => apply(num.value));
   sl.addEventListener('dblclick', () => apply(0));
+  sl.disabled = num.disabled = disabled;
   grid.append(lab, sl, num);
 }
 
@@ -732,11 +756,13 @@ function renderCamList() {
         <span class="sw" style="background:${c.color}"></span>
         <span class="nm" title="${esc(cam.name)}">${esc(cam.name)}</span>
         <span class="st"></span>
+        <button class="lock ${c.locked ? 'on' : ''}" title="${c.locked ? 'Locked: auto-calibration and sliders leave this camera alone. Click to unlock.' : 'Lock this camera: auto-calibration will not move it and it becomes a reference'}">${c.locked ? '🔒' : '🔓'}</button>
         <button class="tog">${c.open ? '▴' : 'Adjust'}</button>
       </div>`;
     const head = div.querySelector('.cam-head');
     head.querySelector('input').addEventListener('change', (e) => { c.visible = e.target.checked; refreshMaterial(); rebuildFrustums(); });
     head.querySelector('.tog').addEventListener('click', () => { c.open = !c.open; renderCamList(); });
+    head.querySelector('.lock').addEventListener('click', () => { c.locked = !c.locked; state.pendingLocked = null; renderCamList(); renderTabs(); });
     head.querySelector('.nm').addEventListener('click', () => selectCam(i));
     if (c.open) {
       const body = document.createElement('div');
@@ -752,18 +778,20 @@ function renderCamList() {
       const h1 = document.createElement('div'); h1.className = 'sub'; h1.textContent = 'Extrinsics (relative)';
       const grid = document.createElement('div'); grid.className = 'nudge';
       for (const [key, unit, range, step] of NUDGES) {
-        sliderRow(grid, key, unit, range, step, () => cam.nudge[key], (v) => { cam.nudge[key] = v; applyNudge(cam); });
+        sliderRow(grid, key, unit, range, step, () => cam.nudge[key], (v) => { cam.nudge[key] = v; applyNudge(cam); }, c.locked);
       }
       const h2 = document.createElement('div'); h2.className = 'sub'; h2.textContent = 'Intrinsics (px, relative)';
       const grid2 = document.createElement('div'); grid2.className = 'nudge';
       const b = cam.baseIntr;
       const fr = Math.max(1, Math.round(b.fx * 0.05)), cr = Math.max(1, Math.round((cam.calibWidth || cam.width) * 0.03));
       for (const [key, range] of [['fx', fr], ['fy', fr], ['cx', cr], ['cy', cr]]) {
-        sliderRow(grid2, key, 'px', range, 0.1, () => cam.intrNudge[key], (v) => { cam.intrNudge[key] = v; applyNudge(cam); });
+        sliderRow(grid2, key, 'px', range, 0.1, () => cam.intrNudge[key], (v) => { cam.intrNudge[key] = v; applyNudge(cam); }, c.locked);
       }
       body.append(h1, grid, h2, grid2);
       const row = document.createElement('div'); row.className = 'row';
       const reset = document.createElement('button'); reset.textContent = 'Reset this camera';
+      reset.disabled = c.locked;
+      if (c.locked) { const note = document.createElement('div'); note.className = 'meta'; note.textContent = 'Locked. Unlock (🔓) to change it.'; body.append(note); }
       reset.addEventListener('click', () => {
         for (const k in cam.nudge) cam.nudge[k] = 0;
         for (const k in cam.intrNudge) cam.intrNudge[k] = 0;
@@ -785,6 +813,7 @@ function updateCamBadges() {
     const n = isNudged(c.cam);
     st.className = 'st' + (!c.imageKey ? ' bad' : n ? ' nudged' : '');
     st.textContent = !c.imageKey ? 'no image' : n ? 'adjusted' : c.cam.model;
+    div.classList.toggle('locked', !!c.locked);
     const meta = div.querySelector('.meta');
     if (meta) meta.innerHTML = camMeta(c);
   });
@@ -827,7 +856,7 @@ function renderTabs() {
   state.cams.forEach((c, i) => {
     const b = document.createElement('button');
     const n = state.lines.filter((l) => l.camera === c.cam.name).length;
-    b.innerHTML = `<i style="background:${c.color}"></i>${esc(c.cam.name)}${n ? ` <span style="color:var(--muted)">${n}</span>` : ''}`;
+    b.innerHTML = `<i style="background:${c.color}"></i>${c.locked ? '🔒 ' : ''}${esc(c.cam.name)}${n ? ` <span style="color:var(--muted)">${n}</span>` : ''}`;
     if (i === state.activeCam) b.className = 'on';
     b.addEventListener('click', () => selectCam(i));
     el.appendChild(b);
@@ -844,12 +873,76 @@ function selectCam(i) {
 
 function activeEntry() { return state.cams[state.activeCam]; }
 
+// ---- raw vs rectified display. Lines are always stored in raw image pixels.
+const RECT_MAX_W = 1600;
+function rectIntrinsics(cam) {
+  const s = Math.min(1, RECT_MAX_W / cam.width);
+  const width = Math.round(cam.width * s), height = Math.round(cam.height * s);
+  if (cam.model === 'pinhole') return { fx: cam.fx * s, fy: cam.fy * s, cx: cam.cx * s, cy: cam.cy * s, width, height };
+  const f = width / 2 / Math.tan((Math.min(170, Math.max(20, state.settings.rectFov)) * Math.PI) / 360);
+  return { fx: f, fy: f, cx: width / 2, cy: height / 2, width, height };
+}
+// the camera model used for drawing: the real one, or a distortion-free pinhole with the same pose
+function viewCam(c) {
+  const cam = c.cam;
+  if (state.settings.imgMode !== 'rect') return cam;
+  return { name: cam.name, model: 'pinhole', dist: [0, 0, 0, 0, 0, 0, 0, 0], skew: 0, maxFov: (89.5 * Math.PI) / 180, R: cam.R, C: cam.C, ...rectIntrinsics(cam) };
+}
+function rawToView(c, v, p) {
+  if (v === c.cam) return p;
+  const r = unprojectCam(c.cam, p[0], p[1]);
+  return r ? projectCam(v, r) : null;
+}
+function viewToRaw(c, v, q) {
+  if (v === c.cam) return q;
+  const r = unprojectCam(v, q[0], q[1]);
+  return r ? projectCam(c.cam, r) : null;
+}
+
+const rectCache = new Map();
+function rectifiedImage(c, v) {
+  const im = state.images.get(c.imageKey);
+  const cam = c.cam;
+  const key = [cam.model, cam.fx, cam.fy, cam.cx, cam.cy, cam.skew, cam.dist.join(), v.width, v.height, v.fx, v.cx].join('|');
+  const hit = rectCache.get(cam.name);
+  if (hit && hit.key === key && hit.source === im.source) return hit.canvas;
+  const src = imageRGBA(im.source);
+  const sx = src.w / cam.width, sy = src.h / cam.height;
+  const out = document.createElement('canvas');
+  out.width = v.width; out.height = v.height;
+  const octx2 = out.getContext('2d');
+  const img = octx2.createImageData(v.width, v.height);
+  const d = src.data, o = img.data, W = src.w;
+  const ray = [0, 0, 1];
+  for (let y = 0; y < v.height; y++) {
+    ray[1] = (y + 0.5 - v.cy) / v.fy;
+    for (let x = 0; x < v.width; x++) {
+      ray[0] = (x + 0.5 - v.cx) / v.fx;
+      const q = projectCam(cam, ray);
+      if (!q) continue;
+      const u = q[0] * sx - 0.5, w = q[1] * sy - 0.5;
+      if (u < 0 || w < 0 || u > src.w - 1.001 || w > src.h - 1.001) continue;
+      const iu = Math.floor(u), iw = Math.floor(w), fu = u - iu, fw = w - iw;
+      const i00 = (iw * W + iu) * 4, i01 = i00 + 4, i10 = i00 + W * 4, i11 = i10 + 4;
+      const k = (y * v.width + x) * 4;
+      for (let ch = 0; ch < 3; ch++) {
+        o[k + ch] = (d[i00 + ch] * (1 - fu) + d[i01 + ch] * fu) * (1 - fw) + (d[i10 + ch] * (1 - fu) + d[i11 + ch] * fu) * fw;
+      }
+      o[k + 3] = 255;
+    }
+  }
+  octx2.putImageData(img, 0, 0);
+  rectCache.set(cam.name, { key, source: im.source, canvas: out });
+  return out;
+}
+
 function fitImageView() {
   const c = activeEntry();
   const W = imgCanvas.clientWidth, H = imgCanvas.clientHeight - 22;
   if (!c || !W || !H) return;
-  const s = Math.min(W / c.cam.width, H / c.cam.height);
-  iview.s = s; iview.ox = (W - c.cam.width * s) / 2; iview.oy = (H - c.cam.height * s) / 2;
+  const v = viewCam(c);
+  const s = Math.min(W / v.width, H / v.height);
+  iview.s = s; iview.ox = (W - v.width * s) / 2; iview.oy = (H - v.height * s) / 2;
 }
 
 const toScr = (p) => [p[0] * iview.s + iview.ox, p[1] * iview.s + iview.oy];
@@ -880,6 +973,13 @@ function sampleGroundInto(cam, A, B, n) {
   return out;
 }
 
+// curve of a stored (raw-pixel) line in view coordinates
+function lineInView(c, v, l) {
+  const A = rawToView(c, v, l.a), B = rawToView(c, v, l.b);
+  if (!A || !B) return null;
+  return { A, B, pts: segmentCurve(v, A, B, 40) };
+}
+
 function drawImage() {
   const dpr = Math.min(window.devicePixelRatio, 2);
   const W = imgCanvas.clientWidth, H = imgCanvas.clientHeight;
@@ -892,97 +992,99 @@ function drawImage() {
   ctx.fillStyle = '#07090c'; ctx.fillRect(0, 0, imgCanvas.width, imgCanvas.height);
   const c = activeEntry();
   if (!c) return;
-  const cam = c.cam;
+  const v = viewCam(c);
   // image
   ctx.setTransform(dpr * iview.s, 0, 0, dpr * iview.s, dpr * iview.ox, dpr * iview.oy);
   ctx.imageSmoothingEnabled = iview.s < 2;
-  if (c.imageKey) ctx.drawImage(state.images.get(c.imageKey).source, 0, 0, cam.width, cam.height);
-  else {
-    ctx.fillStyle = '#151a22'; ctx.fillRect(0, 0, cam.width, cam.height);
-    ctx.fillStyle = '#8b96a8'; ctx.font = `${Math.max(12, cam.height / 20)}px sans-serif`; ctx.textAlign = 'center';
-    ctx.fillText('no image for this camera', cam.width / 2, cam.height / 2);
+  if (c.imageKey) {
+    ctx.fillStyle = '#000'; ctx.fillRect(0, 0, v.width, v.height);
+    ctx.drawImage(v === c.cam ? state.images.get(c.imageKey).source : rectifiedImage(c, v), 0, 0, v.width, v.height);
+  } else {
+    ctx.fillStyle = '#151a22'; ctx.fillRect(0, 0, v.width, v.height);
+    ctx.fillStyle = '#8b96a8'; ctx.font = `${Math.max(12, v.height / 20)}px sans-serif`; ctx.textAlign = 'center';
+    ctx.fillText('no image for this camera', v.width / 2, v.height / 2);
   }
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.save();
-  const [ix0, iy0] = toScr([0, 0]), [ix1, iy1] = toScr([cam.width, cam.height]);
+  const [ix0, iy0] = toScr([0, 0]), [ix1, iy1] = toScr([v.width, v.height]);
   ctx.beginPath(); ctx.rect(ix0, iy0, ix1 - ix0, iy1 - iy0); ctx.clip();
   const g = state.settings.groundZ;
 
   // ground grid reprojected
   if (state.settings.imgGrid) {
     const step = Math.max(0.1, state.settings.gridStep), R = state.settings.maxRange;
-    const cx = cam.C[0], cy = cam.C[1];
+    const cx = v.C[0], cy = v.C[1];
     const n = Math.max(20, Math.round((2 * R) / 0.2));
-    const jump = Math.max(cam.width, cam.height) * 0.5;
+    const jump = Math.max(v.width, v.height) * 0.5;
     ctx.lineWidth = 1;
     for (const axis of [0, 1]) {
       const c0 = axis ? cy : cx;
       for (let k = Math.ceil((c0 - R) / step); k <= Math.floor((c0 + R) / step); k++) {
-        const v = k * step;
-        const isAxis = Math.abs(v) < 1e-9, major = k % 5 === 0;
-        const A = axis ? [cx - R, v, g] : [v, cy - R, g];
-        const B = axis ? [cx + R, v, g] : [v, cy + R, g];
+        const val = k * step;
+        const isAxis = Math.abs(val) < 1e-9, major = k % 5 === 0;
+        const A = axis ? [cx - R, val, g] : [val, cy - R, g];
+        const B = axis ? [cx + R, val, g] : [val, cy + R, g];
         ctx.strokeStyle = isAxis ? (axis ? '#ff5555cc' : '#55ff55cc') : major ? '#ffffff88' : '#ffffff40';
-        polyline(ctx, sampleGroundInto(cam, A, B, n), cam, { maxJump: jump });
+        polyline(ctx, sampleGroundInto(v, A, B, n), v, { maxJump: jump });
       }
     }
   }
 
   // other cameras' lines reprojected through the ground into this camera
-  const ownLabels = new Set(state.lines.filter((l) => l.camera === cam.name).map((l) => l.label));
+  const ownLabels = new Set(state.lines.filter((l) => l.camera === v.name).map((l) => l.label));
   for (const l of state.lines) {
-    if (l.camera === cam.name) continue;
+    if (l.camera === v.name) continue;
     const oc = camByName(l.camera);
     if (!oc) continue;
     const seg = groundSeg(l);
     if (!seg) continue;
-    const pts = sampleGroundInto(cam, seg[0], seg[1], 48);
+    const pts = sampleGroundInto(v, seg[0], seg[1], 48);
     if (!pts.some(Boolean)) continue;
     const sel = state.selectedLabel === l.label;
     ctx.setLineDash([7, 5]);
     ctx.strokeStyle = '#000b'; ctx.lineWidth = sel ? 4.5 : 3.5;
-    polyline(ctx, pts, cam, { maxJump: cam.width * 0.5 });
+    polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     ctx.strokeStyle = oc.color; ctx.lineWidth = sel ? 2.5 : 1.6;
-    polyline(ctx, pts, cam, { maxJump: cam.width * 0.5 });
+    polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     ctx.setLineDash([]);
     if (sel || (state.selectedLabel == null && !ownLabels.has(l.label))) {
-      const mid = pts.filter(Boolean)[Math.floor(pts.filter(Boolean).length / 2)];
-      const s = toScr(mid);
-      if (s) tag(ctx, `${l.label} · ${l.camera}`, s[0], s[1] + 14, oc.color, '#000a');
+      const vis = pts.filter(Boolean);
+      const s = toScr(vis[Math.floor(vis.length / 2)]);
+      tag(ctx, `${l.label} · ${l.camera}`, s[0], s[1] + 14, oc.color, '#000a');
     }
   }
 
   // own lines
   for (const l of state.lines) {
-    if (l.camera !== cam.name) continue;
-    const pts = segmentCurve(cam, l.a, l.b, 40);
+    if (l.camera !== v.name) continue;
+    const lv = lineInView(c, v, l);
+    if (!lv) continue;
     const sel = state.selectedLine === l;
     const selLabel = state.selectedLabel === l.label;
     ctx.strokeStyle = sel ? '#fff' : '#000c'; ctx.lineWidth = sel ? 5 : selLabel ? 4.5 : 4;
-    polyline(ctx, pts, cam);
+    polyline(ctx, lv.pts, v);
     ctx.strokeStyle = c.color; ctx.lineWidth = selLabel || sel ? 2.6 : 2;
-    polyline(ctx, pts, cam);
-    for (const p of [l.a, l.b]) {
+    polyline(ctx, lv.pts, v);
+    for (const p of [lv.A, lv.B]) {
       const s = toScr(p);
       ctx.beginPath(); ctx.arc(s[0], s[1], 4.5, 0, Math.PI * 2);
       ctx.fillStyle = c.color; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
     }
-    const s = toScr(l.a);
+    const s = toScr(lv.A);
     tag(ctx, l.label, s[0], s[1] - 14, '#fff', '#000b');
   }
 
-  // line being drawn
+  // line being drawn (view coordinates)
   if (drag && drag.kind === 'draw' && drag.b) {
-    const pts = segmentCurve(cam, drag.a, drag.b, 40);
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
-    polyline(ctx, pts, cam);
+    polyline(ctx, segmentCurve(v, drag.a, drag.b, 40), v);
     ctx.setLineDash([]);
   }
 
   // hovered ground point from the 2D/3D views
   if (state.hover) {
-    const px = worldToPixel(cam, state.hover);
-    if (px && inImage(cam, px)) {
+    const px = worldToPixel(v, state.hover);
+    if (px && inImage(v, px)) {
       const s = toScr(px);
       ctx.strokeStyle = '#fff'; ctx.lineWidth = 1.5;
       ctx.beginPath(); ctx.arc(s[0], s[1], 9, 0, Math.PI * 2);
@@ -999,14 +1101,16 @@ function linesOfActive() { const c = activeEntry(); return c ? state.lines.filte
 function hitTest(x, y) {
   const c = activeEntry();
   if (!c) return null;
-  for (const l of linesOfActive()) {
-    for (const end of ['a', 'b']) {
-      const s = toScr(l[end]);
+  const v = viewCam(c);
+  const views = linesOfActive().map((l) => [l, lineInView(c, v, l)]).filter(([, lv]) => lv);
+  for (const [l, lv] of views) {
+    for (const [end, p] of [['a', lv.A], ['b', lv.B]]) {
+      const s = toScr(p);
       if (Math.hypot(s[0] - x, s[1] - y) < 9) return { kind: 'end', line: l, end };
     }
   }
-  for (const l of linesOfActive()) {
-    const pts = segmentCurve(c.cam, l.a, l.b, 40).map(toScr);
+  for (const [l, lv] of views) {
+    const pts = lv.pts.map(toScr);
     for (let i = 0; i + 1 < pts.length; i++) {
       const [p, q] = [pts[i], pts[i + 1]];
       const dx = q[0] - p[0], dy = q[1] - p[1];
@@ -1018,6 +1122,14 @@ function hitTest(x, y) {
 }
 
 function evPos(e) { const r = imgCanvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
+
+// view coordinate under the cursor -> raw pixel (clamped to the image), or null
+function rawAt(c, v, x, y) {
+  const q = toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? v.height : v.width)));
+  const p = viewToRaw(c, v, q);
+  if (!p || !inImage(c.cam, p, 1)) return null;
+  return [Math.max(0, Math.min(p[0], c.cam.width)), Math.max(0, Math.min(p[1], c.cam.height))];
+}
 
 imgCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
 imgCanvas.addEventListener('pointerdown', (e) => {
@@ -1041,30 +1153,39 @@ imgCanvas.addEventListener('pointermove', (e) => {
     return;
   }
   if (drag.kind === 'pan') { iview.ox = drag.ox + x - drag.x; iview.oy = drag.oy + y - drag.y; drawImage(); return; }
-  const c = activeEntry();
-  const p = toImg(x, y).map((v, i) => Math.max(0, Math.min(v, i ? c.cam.height : c.cam.width)));
-  if (drag.kind === 'end') { drag.line[drag.end] = p; onLinesChanged(false); return; }
-  if (drag.kind === 'draw' && Math.hypot(x - drag.sx, y - drag.sy) > 4) { drag.b = p; drawImage(); }
+  const c = activeEntry(), v = viewCam(c);
+  if (drag.kind === 'end') {
+    const p = rawAt(c, v, x, y);
+    if (p) { drag.line[drag.end] = p; onLinesChanged(false); }
+    return;
+  }
+  if (drag.kind === 'draw' && Math.hypot(x - drag.sx, y - drag.sy) > 4) {
+    drag.b = toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? v.height : v.width)));
+    drawImage();
+  }
 });
 imgCanvas.addEventListener('pointerup', () => {
   if (!drag) return;
   const d = drag; drag = null;
   if (d.kind === 'draw') {
     if (d.b) {
-      const c = activeEntry();
-      const label = $('line-label').value.trim() || nextLabel();
-      $('line-label').value = label;
-      // one segment per (camera, label): replace an existing one
-      state.lines = state.lines.filter((l) => !(l.camera === c.cam.name && l.label === label));
-      const line = { camera: c.cam.name, label, a: d.a.map((v) => +v.toFixed(2)), b: d.b.map((v) => +v.toFixed(2)) };
-      state.lines.push(line);
-      selectLine(line);
-      onLinesChanged(true);
+      const c = activeEntry(), v = viewCam(c);
+      const a = viewToRaw(c, v, d.a), b = viewToRaw(c, v, d.b);
+      if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) {
+        const label = $('line-label').value.trim() || nextLabel();
+        $('line-label').value = label;
+        // one segment per (camera, label): replace an existing one
+        state.lines = state.lines.filter((l) => !(l.camera === c.cam.name && l.label === label));
+        const line = { camera: c.cam.name, label, a: a.map((val) => +val.toFixed(2)), b: b.map((val) => +val.toFixed(2)) };
+        state.lines.push(line);
+        selectLine(line);
+        onLinesChanged(true);
+      }
     } else {
       selectLine(d.hit?.line || null);
     }
   } else if (d.kind === 'end') {
-    d.line.a = d.line.a.map((v) => +v.toFixed(2)); d.line.b = d.line.b.map((v) => +v.toFixed(2));
+    d.line.a = d.line.a.map((val) => +val.toFixed(2)); d.line.b = d.line.b.map((val) => +val.toFixed(2));
     onLinesChanged(true);
   }
   drawImage();
@@ -1079,6 +1200,15 @@ imgCanvas.addEventListener('wheel', (e) => {
   drawImage();
 }, { passive: false });
 imgCanvas.addEventListener('dblclick', () => { fitImageView(); drawImage(); });
+$('img-mode').addEventListener('change', (e) => {
+  state.settings.imgMode = e.target.value;
+  $('rect-fov-wrap').hidden = state.settings.imgMode !== 'rect';
+  fitImageView(); drawImage();
+});
+$('rect-fov').addEventListener('change', (e) => {
+  state.settings.rectFov = Math.max(20, Math.min(170, +e.target.value || 120));
+  fitImageView(); drawImage();
+});
 
 function selectLine(line) {
   state.selectedLine = line;
@@ -1110,6 +1240,231 @@ function onLinesChanged(full) {
   updateResults();
   drawImage();
   requestRender();
+}
+
+// ---------------------------------------------------------------- line detection, BEV drawing, auto-calibration
+const detCache = new Map();
+// paint points of one camera's own ground projection (cached per calibration state)
+function detection(c) {
+  if (!c.imageKey) return null;
+  const im = state.images.get(c.imageKey);
+  const cam = c.cam;
+  const range = Math.min(state.settings.maxRange, 14);
+  const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ].join('|');
+  const hit = detCache.get(cam.name);
+  if (hit && hit.key === key && hit.source === im.source) return hit.P;
+  const raster = groundRaster(cam, luminance(im.source), { range, cell: 0.05, groundZ: state.settings.groundZ });
+  const P = ridgePoints(raster);
+  detCache.set(cam.name, { key, source: im.source, P });
+  return P;
+}
+const nextFrame = () => new Promise((r) => setTimeout(r, 20));
+const AUTO_PREFIX = 'auto ';
+
+function autoMsg(html, kind = '') { const el = $('auto-msg'); el.className = 'msg ' + kind; el.innerHTML = html; }
+
+// Detect paint in every camera, match it across cameras and replace the auto lines.
+function proposeLines(tol) {
+  const usable = state.cams.filter((c) => c.imageKey && c.visible);
+  const segsPerCam = usable.map((c) => detectSegments(detection(c), { minLen: 1.0 }));
+  const groups = matchSegments(segsPerCam, { angTol: 4, distTol: tol, gapTol: 1.0 });
+  state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
+  const g = state.settings.groundZ;
+  let k = 1;
+  for (const group of groups) {
+    const label = `${AUTO_PREFIX}${k}`;
+    const made = [];
+    for (const [ci, seg] of group) {
+      const cam = usable[ci].cam;
+      const a = worldToPixel(cam, [seg.a[0], seg.a[1], g]), b = worldToPixel(cam, [seg.b[0], seg.b[1], g]);
+      if (a && b && inImage(cam, a, 1) && inImage(cam, b, 1)) {
+        made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
+      }
+    }
+    if (made.length >= 2) { state.lines.push(...made); k++; }
+  }
+  return { segments: segsPerCam.reduce((s, x) => s + x.length, 0), groups: k - 1 };
+}
+
+async function autoProposeLines() {
+  if (state.cams.filter((c) => c.imageKey && c.visible).length < 2) return autoMsg('Need at least two cameras with images.', 'err');
+  autoMsg('Detecting painted lines…'); await nextFrame();
+  const t0 = performance.now();
+  const r = proposeLines(state.settings.matchTol);
+  autoMsg(`Found ${r.segments} line segments; ${r.groups} of them are seen by two or more cameras and were added as <b>auto 1…${r.groups}</b> (${Math.round(performance.now() - t0)} ms). Check them in the images, delete wrong ones, then auto-calibrate.`, r.groups ? 'ok' : 'err');
+  onLinesChanged(true);
+}
+
+function clearAutoLines() {
+  state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
+  onLinesChanged(true);
+  autoMsg('');
+}
+
+const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
+// one solver run; applies the result to the cameras
+function calibrateOnce() {
+  const res = autoCalibrate({ cams: state.cams, lines: state.lines, groundZ: state.settings.groundZ, free: freeParams() });
+  if (!res.ok) return res;
+  for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
+  onCameraMoved();
+  return res;
+}
+function calibrationErr(res) {
+  return esc(res.message) + (res.unconnected?.length ? `<br>Not linked to a locked camera: ${res.unconnected.map(esc).join(', ')}` : '');
+}
+function changesSince(snapshot) {
+  const out = [];
+  state.cams.forEach((c, i) => {
+    const n = c.cam.nudge, o = snapshot[i];
+    const d = PARAMS.filter((k) => Math.abs(n[k] - o[k]) > 1e-4)
+      .map((k) => `${k} ${n[k] - o[k] >= 0 ? '+' : '−'}${Math.abs(n[k] - o[k]).toFixed(k.length > 1 ? 2 : 3)}${k.length > 1 ? '°' : ' m'}`);
+    if (d.length) out.push(`<b>${esc(c.cam.name)}</b>: ${d.join(', ')}`);
+  });
+  return out.join('<br>') || 'No change needed.';
+}
+const unlinkedNote = (res) => (res.unconnected.length ? `<br><span class="warn">Not linked to a locked camera, left as is: ${res.unconnected.map(esc).join(', ')}</span>` : '');
+
+let calUndo = null;
+function runAutoCalibrate() {
+  const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
+  const res = calibrateOnce();
+  if (!res.ok) return autoMsg(calibrationErr(res), 'err');
+  calUndo = snapshot;
+  renderCamList();
+  $('btn-undo-cal').hidden = false;
+  autoMsg(`Misalignment (RMS over ${res.pairs} line pairs): <b>${(res.before * 100).toFixed(1)} cm → ${(res.after * 100).toFixed(1)} cm</b>.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
+}
+
+// Propose lines and calibrate, a few rounds with a tighter match tolerance each time:
+// once the cameras are closer, wrong matches drop out and new correct ones come in.
+async function autoAlign() {
+  if (state.cams.filter((c) => c.imageKey && c.visible).length < 2) return autoMsg('Need at least two cameras with images.', 'err');
+  if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust (🔓 in the camera list): the others are moved to match it.', 'err');
+  const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
+  const t0 = performance.now();
+  const tol0 = state.settings.matchTol;
+  const tols = [tol0, tol0 / 2, Math.max(0.08, tol0 / 4)];
+  let res, first, r;
+  for (let i = 0; i < tols.length; i++) {
+    autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
+    r = proposeLines(tols[i]);
+    if (r.groups === 0) break;
+    res = calibrateOnce();
+    if (!res.ok) break;
+    first ||= res;
+  }
+  onLinesChanged(true);
+  if (!res || !res.ok) {
+    state.cams.forEach((c, i) => { c.cam.nudge = snapshot[i]; applyNudge(c.cam); });
+    onCameraMoved(); renderCamList();
+    return autoMsg(res ? calibrationErr(res) : 'No lines seen by two cameras were found.', 'err');
+  }
+  calUndo = snapshot;
+  renderCamList();
+  $('btn-undo-cal').hidden = false;
+  autoMsg(`Auto-aligned in ${tols.length} rounds (match tolerance ${tols.map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
+    + `${r.groups} auto line groups remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} line pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
+}
+function undoAutoCalibrate() {
+  if (!calUndo) return;
+  state.cams.forEach((c, i) => { if (calUndo[i]) { c.cam.nudge = calUndo[i]; applyNudge(c.cam); } });
+  calUndo = null;
+  $('btn-undo-cal').hidden = true;
+  onCameraMoved(); renderCamList();
+  autoMsg('Auto-calibration undone.');
+}
+$('btn-autolines').addEventListener('click', autoProposeLines);
+$('btn-clear-auto').addEventListener('click', clearAutoLines);
+$('btn-autocal').addEventListener('click', runAutoCalibrate);
+$('btn-autoalign').addEventListener('click', autoAlign);
+$('btn-undo-cal').addEventListener('click', undoAutoCalibrate);
+
+// ---- drawing lines on the bird's-eye view
+function setDrawMode(on) {
+  state.drawMode = on;
+  $('btn-draw').classList.toggle('on', on);
+  controls2d.mouseButtons.LEFT = on ? null : THREE.MOUSE.PAN;
+  $('pane2d').classList.toggle('drawing', on);
+  if (on && state.settings.layout === '3d') setLayout('split');
+}
+$('btn-draw').addEventListener('click', () => setDrawMode(!state.drawMode));
+window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && state.drawMode && !e.target.closest('input, textarea, select, dialog')) setDrawMode(false); });
+
+function groundAt(e, cam) {
+  const rect = e.currentTarget.getBoundingClientRect();
+  const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
+  raycaster.setFromCamera(ndc, cam);
+  const hit = raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -state.settings.groundZ), new THREE.Vector3());
+  return hit ? [hit.x, hit.y, hit.z] : null;
+}
+$('pane2d').addEventListener('pointerdown', (e) => {
+  if (!state.drawMode || e.button !== 0) return;
+  const p = groundAt(e, cam2d);
+  if (!p) return;
+  e.currentTarget.setPointerCapture(e.pointerId);
+  state.bevDraw = { a: p, b: p };
+});
+$('pane2d').addEventListener('pointermove', (e) => {
+  if (!state.bevDraw) return;
+  const p = groundAt(e, cam2d);
+  if (p) { state.bevDraw.b = p; requestRender(); }
+});
+$('pane2d').addEventListener('pointerup', () => {
+  const d = state.bevDraw;
+  state.bevDraw = null;
+  requestRender();
+  if (d && Math.hypot(d.b[0] - d.a[0], d.b[1] - d.a[1]) > 0.2) linesFromGround(d.a, d.b);
+});
+
+// part of the ground segment A-B that camera c sees (longest visible run), or null
+function visiblePart(c, A, B) {
+  const cam = c.cam, N = 120, g = state.settings.groundZ;
+  let best = null, cur = null;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N;
+    const P = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, g];
+    const px = worldToPixel(cam, P);
+    const ok = px && inImage(cam, px, -2) && Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) <= state.settings.maxRange;
+    if (ok) { if (!cur) cur = { t0: t }; cur.t1 = t; if (!best || cur.t1 - cur.t0 > best.t1 - best.t0) best = { ...cur }; } else cur = null;
+  }
+  if (!best) return null;
+  const L = Math.hypot(B[0] - A[0], B[1] - A[1]) * (best.t1 - best.t0);
+  if (L < 1.0) return null; // shorter pieces give unreliable angles
+  const at = (t) => [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t];
+  return [at(best.t0), at(best.t1)];
+}
+
+// A line drawn on the ground becomes one image line per camera that sees it,
+// optionally snapped to the paint as that camera sees it.
+function linesFromGround(A, B) {
+  const label = $('line-label').value.trim() || nextLabel();
+  const snap = $('bev-snap').checked;
+  const g = state.settings.groundZ;
+  const made = [], noPaint = [];
+  for (const c of state.cams) {
+    if (!c.imageKey || !c.visible) continue;
+    const part = visiblePart(c, A, B);
+    if (!part) continue;
+    let seg = part;
+    if (snap) {
+      seg = snapSegment(detection(c), part[0], part[1], { corridor: state.settings.matchTol });
+      if (!seg) { noPaint.push(c.cam.name); continue; }
+    }
+    const a = worldToPixel(c.cam, [seg[0][0], seg[0][1], g]), b = worldToPixel(c.cam, [seg[1][0], seg[1][1], g]);
+    if (!a || !b) continue;
+    made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
+  }
+  if (!made.length) {
+    status(noPaint.length ? `No painted line found near the drawn line (${noPaint.join(', ')}). Draw closer to the paint, or turn off snapping.` : 'No camera sees that line.', 'err');
+    return;
+  }
+  state.lines = state.lines.filter((l) => !(l.label === label && made.some((m) => m.camera === l.camera)));
+  state.lines.push(...made);
+  state.selectedLabel = label;
+  $('line-label').value = nextLabel();
+  status(`${label}: ${made.map((m) => m.camera).join(', ')}${noPaint.length ? ` · no paint found in ${noPaint.join(', ')}` : ''}`, 'ok');
+  onLinesChanged(true);
 }
 
 // ---------------------------------------------------------------- results table
@@ -1194,6 +1549,7 @@ bindSetting('set-frustums', 'frustums', (v) => v, rebuildFrustums);
 bindSetting('set-labels', 'labels', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
+bindSetting('set-match-tol', 'matchTol', (v) => Math.max(0.05, +v), () => {});
 
 function setLayout(layout) {
   if (!['2d', '3d', 'split'].includes(layout)) return;
@@ -1274,7 +1630,12 @@ function bakeAdjustments() {
   status('Adjustments written into the calibration JSON', 'ok');
 }
 function resetAll() {
-  for (const c of state.cams) { for (const k in c.cam.nudge) c.cam.nudge[k] = 0; for (const k in c.cam.intrNudge) c.cam.intrNudge[k] = 0; applyNudge(c.cam); }
+  for (const c of state.cams) {
+    if (c.locked) continue;
+    for (const k in c.cam.nudge) c.cam.nudge[k] = 0;
+    for (const k in c.cam.intrNudge) c.cam.intrNudge[k] = 0;
+    applyNudge(c.cam);
+  }
   onCameraMoved(); renderCamList();
 }
 $('btn-export').addEventListener('click', downloadCalibration);
@@ -1446,6 +1807,7 @@ function urlSettings(params) {
   const s = {};
   const map = { blend: 'blend', range: 'maxRange', layout: 'layout', up: 'up', ground: 'groundZ', grid: 'gridStep', a: 'camA', b: 'camB' };
   for (const [p, k] of Object.entries(map)) if (params.has(p)) s[k] = ['maxRange', 'groundZ', 'gridStep'].includes(k) ? +params.get(p) : params.get(p);
+  if (params.has('lock')) s.locked = params.get('lock').split(',').filter(Boolean);
   return s;
 }
 
@@ -1487,4 +1849,21 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 })();
 
 // debugging handle
-window.projekt = { state, render: requestRender, buildBundle, encodeBundle, decodeBundle };
+window.projekt = {
+  state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
+  // test helpers
+  groundToScreen2d: (pts) => {
+    const r = paneRects()['2d'], vr = viewport.getBoundingClientRect();
+    return pts.map((P) => { const q = projPt(P, cam2d, r); return [vr.left + q[0], vr.top + q[1]]; });
+  },
+  ground: (cam, px) => pixelToGround(cam, px[0], px[1], state.settings.groundZ),
+  rectRoundTrip: () => {
+    const c = activeEntry(), v = viewCam(c);
+    let worst = 0;
+    for (const l of state.lines.filter((x) => x.camera === c.cam.name)) for (const p of [l.a, l.b]) {
+      const q = rawToView(c, v, p), back = q && viewToRaw(c, v, q);
+      if (back) worst = Math.max(worst, Math.hypot(back[0] - p[0], back[1] - p[1]));
+    }
+    return worst;
+  },
+};

@@ -18,6 +18,8 @@ Drag the **zip file** (or the unzipped folder) onto https://projekt.meertens.dev
 
 The `left` camera is deliberately **off by 1.5° yaw and 1° pitch**: its lines don't line up with the other cameras. Open *Cameras → left → Adjust*, set **yaw −1.5** and **pitch 1**, and every row turns green. Then *Download calibration* gives you the corrected file.
 
+Or let the tool find it: click the 🔒 of every camera except `left` (those are the ones you trust), then *Auto-calibrate* (uses the lines in `lines.json`) or *Auto-align ⟳* (finds the painted lines itself). *Undo* puts it back.
+
 ## 2. Use your own rig
 
 1. **Images**: put one image per camera in `images/`. Any of jpg/png/webp works, at any resolution.

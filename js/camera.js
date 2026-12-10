@@ -249,10 +249,15 @@ export function applyIntrinsics(cam) {
 
 // Apply the user's nudge: yaw about world Z (through the camera centre),
 // pitch about the camera's optical X axis, roll about its optical axis; offsets in world metres.
+export function nudgedPose(baseR, baseC, n) {
+  return {
+    R: M3.mul(M3.rz(n.yaw * DEG), M3.mul(baseR, M3.mul(M3.rx(-n.pitch * DEG), M3.rz(n.roll * DEG)))),
+    C: add(baseC, [n.x, n.y, n.z]),
+  };
+}
 export function applyNudge(cam) {
-  const n = cam.nudge;
-  cam.R = M3.mul(M3.rz(n.yaw * DEG), M3.mul(cam.baseR, M3.mul(M3.rx(-n.pitch * DEG), M3.rz(n.roll * DEG))));
-  cam.C = add(cam.baseC, [n.x, n.y, n.z]);
+  const { R, C } = nudgedPose(cam.baseR, cam.baseC, cam.nudge);
+  cam.R = R; cam.C = C;
   applyIntrinsics(cam);
 }
 

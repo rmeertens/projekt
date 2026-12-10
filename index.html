@@ -107,6 +107,8 @@
       <div class="layout-switch">
         <button data-layout="2d">2D</button><button data-layout="split" class="on">Split</button><button data-layout="3d">3D</button>
         <button id="btn-fit" title="Fit views to the cameras">Fit</button>
+        <button id="btn-draw" title="Draw a line on the ground in the 2D view: it is added to every camera that sees it (Esc to stop)">✎ Draw line</button>
+        <label class="snap" title="Snap the drawn line to the painted line as each camera sees it"><input id="bev-snap" type="checkbox" checked> snap to paint</label>
       </div>
       <div id="readout"></div>
       <div id="busy" hidden>Rendering demo images…</div>
@@ -116,6 +118,13 @@
       <div id="annot">
         <div class="annot-bar">
           <div id="cam-tabs" class="tabs"></div>
+          <div class="view-tools">
+            <select id="img-mode" title="Show the camera image as recorded, or rectified (distortion removed, straight lines stay straight)">
+              <option value="raw">raw image</option>
+              <option value="rect">rectified</option>
+            </select>
+            <label id="rect-fov-wrap" hidden title="Field of view of the rectified view (fisheye cameras)">FOV <input id="rect-fov" type="number" value="120" min="20" max="170" step="5">°</label>
+          </div>
           <div class="label-tools">
             <label>Line label <input id="line-label" value="L1" size="8"></label>
             <button id="btn-newlabel" title="Next unused label">+ new</button>
@@ -134,6 +143,26 @@
             <button id="btn-save-lines" title="Download line annotations">Save lines</button>
           </div>
         </div>
+        <div class="auto-tools">
+          <div class="row">
+            <button id="btn-autolines" title="Find painted lines in every camera and pair up those seen by two or more cameras">Auto-propose lines</button>
+            <button id="btn-clear-auto" title="Remove all lines labelled 'auto …'">Clear auto</button>
+            <button id="btn-autocal" class="primary" title="Adjust unlocked cameras so that lines with the same label coincide on the ground">Auto-calibrate</button>
+            <button id="btn-autoalign" title="One click: propose lines, auto-calibrate, and repeat twice with a tighter match tolerance. Replaces the auto lines.">Auto-align ⟳</button>
+            <button id="btn-undo-cal" hidden>Undo</button>
+          </div>
+          <div class="opt-params">
+            <span title="Which extrinsics auto-calibration may change on unlocked cameras">fit:</span>
+            <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
+            <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
+            <label><input id="opt-roll" type="checkbox" checked>roll</label>
+            <label><input id="opt-x" type="checkbox">x</label>
+            <label><input id="opt-y" type="checkbox">y</label>
+            <label><input id="opt-z" type="checkbox">z</label>
+            <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">match ≤ <input id="set-match-tol" type="number" value="0.4" min="0.05" step="0.05"> m</label>
+          </div>
+          <div id="auto-msg" class="msg"></div>
+        </div>
         <div id="label-chips" class="chips"></div>
         <div id="results-body"><p class="empty">Mark the same ground line in two or more cameras to compare where they project.</p></div>
       </div>
@@ -149,6 +178,8 @@
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
     <li><b>Look</b> at the 2D bird's-eye view and the 3D view. <i>Tinted</i> or <i>Difference A vs B</i> blending makes ghosting obvious: doubled lines mean misalignment.</li>
     <li><b>Measure</b>: in the image panel, drag along a ground line and give it a label. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.</li>
+    <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds painted lines in each camera's own ground projection and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the paint as each camera sees it. Toggle <i>raw image / rectified</i> above the image to mark lines in an undistorted view.</li>
+    <li><b>Auto-calibrate</b>: lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
 

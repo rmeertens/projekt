@@ -9,6 +9,8 @@ Live at **https://projekt.meertens.dev** (static site, everything runs in the br
 - Every ground pixel is projected into each camera on the GPU (pinhole/OpenCV or fisheye/Kannala-Brandt) and the images are blended into a **2D bird's-eye view** and a **3D view** with camera frustums.
 - Blend modes: feathered average, tinted per camera, checkerboard, nearest camera, difference A vs B (red/cyan shows misalignment).
 - **Line alignment check**: mark the same painted line (same label) in two or more images; the tool reports angle and offset between their ground projections, with pass/fail thresholds.
+- **Faster marking**: *Auto-propose lines* finds painted lines in each camera's ground projection and pairs those seen by two or more cameras; *✎ Draw line* lets you drag a line in the bird's-eye view, which is added to every camera that sees it and snapped to the paint. Images can be shown raw or **rectified** (undistorted).
+- **Auto-calibrate**: lock (🔒) the cameras you trust; the others are adjusted (yaw/pitch/roll by default, optionally x/y/z) so that matching lines coincide, with a robust least-squares fit. *Auto-align ⟳* runs propose → calibrate three times with a tighter match tolerance each round. `?lock=front,rear` locks cameras from the URL.
 - **Adjust** each camera's yaw/pitch/roll/xyz and fx/fy/cx/cy with sliders, then **download the calibration** with the changes written back in your own format (matrix stays a matrix, quaternion a quaternion, rpy stays rpy, K stays K).
 
 ## Starter kit

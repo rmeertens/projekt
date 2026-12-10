@@ -9,6 +9,8 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 
 - `index.html`, `css/style.css`: page and styles.
 - `js/camera.js`: camera models (OpenCV pinhole k1..k6/p1 p2, OpenCV fisheye / Kannala-Brandt), calibration parsing, nudges, and the format-preserving calibration writer. No DOM; runs in Node.
+- `js/lines.js`: paint detection on per-camera ground rasters (narrow-ridge filter, Hough + PCA segments), BEV-line snapping, cross-camera segment matching. No DOM.
+- `js/optimize.js`: auto-calibration (Levenberg-Marquardt, Huber loss) of unlocked cameras' nudges so same-label lines coincide. No DOM.
 - `js/ground.js`: GLSL ground projection shader (generated per camera count).
 - `js/io.js`: zip reader, folder drop, base64url + deflate-raw bundle encoding, image recompression.
 - `js/app.js`: UI, three.js scene, annotator, share dialog, URL loading (`?config=`, `#b=`, `?demo`).
@@ -22,5 +24,6 @@ Conventions: world is z-up, ground is z = ground_height; internally cameras use 
 
 ## Testing
 - Serve with `python3 -m http.server 8000` and open `/?demo`. The demo should report 20 / 31 pairs in tolerance; nudging the left camera by yaw −1.5°, pitch +1° gives 31 / 31.
+- Auto features on the demo: lock all cameras except `left`, then *Auto-calibrate* with the demo lines gives 31 / 31 (left yaw ≈ −1.5°, pitch ≈ +1°); *Auto-align ⟳* from no lines recovers left to within ~0.05°.
 - Camera maths can be tested in Node by importing `js/camera.js` directly (round-trip project/unproject, `correctedCalibration` re-parse).
 - Headless Chromium needs `--use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader` for WebGL.
