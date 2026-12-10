@@ -1,9 +1,10 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
-  parseCalibration, fitToImage, applyNudge, isNudged, exportExtrinsics,
+  parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, M3,
 } from './camera.js';
+import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial } from './ground.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
@@ -416,7 +417,7 @@ for (const [id, cam] of [['pane2d', cam2d], ['pane3d', cam3d]]) {
 }
 
 // ---------------------------------------------------------------- images & calibration
-function baseName(s) { return String(s).split(/[\\/]/).pop().toLowerCase(); }
+function baseName(s) { return String(s).split(/[\\/?#]/).filter(Boolean).pop()?.toLowerCase() || ''; }
 function stem(s) { return baseName(s).replace(/\.[^.]+$/, ''); }
 
 function matchImages() {
@@ -442,12 +443,13 @@ function bindImages() {
   const match = matchImages();
   for (const c of state.cams) {
     const key = match[c.cam.name] || null;
-    if (c.imageKey !== key || (key && !c.texture)) {
+    const im = key ? state.images.get(key) : null;
+    if (c.imageKey !== key || c.imageSource !== im?.source || (key && !c.texture)) {
       c.texture?.dispose();
       c.texture = null;
       c.imageKey = key;
-      if (key) {
-        const im = state.images.get(key);
+      c.imageSource = im?.source;
+      if (im) {
         const tex = new THREE.Texture(im.source);
         tex.anisotropy = maxAniso;
         tex.minFilter = THREE.LinearMipmapLinearFilter;
@@ -455,11 +457,7 @@ function bindImages() {
         c.texture = tex;
       }
     }
-    c.imgWarn = null;
-    if (key) {
-      const im = state.images.get(key);
-      c.imgWarn = fitToImage(c.cam, im.width, im.height);
-    }
+    c.imgWarn = im ? fitToImage(c.cam, im.width, im.height) : null;
   }
   renderUnmatched(match);
 }
@@ -487,7 +485,7 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
   const old = Object.fromEntries(state.cams.map((c) => [c.cam.name, c]));
   state.cams = parsed.cameras.map((cam, i) => {
     const prev = old[cam.name];
-    if (keepNudges && prev) { cam.nudge = { ...prev.cam.nudge }; applyNudge(cam); }
+    if (keepNudges && prev) { cam.nudge = { ...prev.cam.nudge }; cam.intrNudge = { ...prev.cam.intrNudge }; applyNudge(cam); }
     return { cam, color: COLORS[i % COLORS.length], visible: prev ? prev.visible : true, imageKey: null, texture: null, open: prev?.open || false };
   });
   for (const p of Object.values(old)) p.texture?.dispose();
@@ -496,6 +494,7 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
   $('set-ground').value = parsed.groundHeight;
   state.activeCam = Math.min(state.activeCam, Math.max(0, state.cams.length - 1));
   bindImages();
+  for (const c of state.cams) applyNudge(c.cam);
   const warn = [...parsed.warnings];
   if (state.cams.length > MAX_CAMS) warn.push(`only the first ${MAX_CAMS} cameras are projected on the ground`);
   msg.className = 'msg ok';
@@ -506,8 +505,9 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
 }
 
 function updateAll({ refit = false } = {}) {
-  if (state.settings.camA >= state.cams.length) state.settings.camA = 0;
-  if (state.settings.camB >= state.cams.length) state.settings.camB = Math.min(1, state.cams.length - 1);
+  const n = state.cams.length;
+  if (!(state.settings.camA >= 0 && state.settings.camA < n)) state.settings.camA = 0;
+  if (!(state.settings.camB >= 0 && state.settings.camB < n)) state.settings.camB = Math.max(0, Math.min(1, n - 1));
   refreshMaterial();
   rebuildGround();
   rebuildFrustums();
@@ -519,34 +519,124 @@ function updateAll({ refit = false } = {}) {
   drawImage();
 }
 
-async function loadFiles(files) {
-  const jsons = [], imgs = [];
-  for (const f of files) {
-    if (/\.json$/i.test(f.name) || f.type === 'application/json') jsons.push(f);
-    else if (f.type.startsWith('image/') || /\.(png|jpe?g|webp|bmp|gif|avif)$/i.test(f.name)) imgs.push(f);
+// ---- loading from files, zips, folders, URLs and embedded bundles
+function status(text, kind = '') {
+  const el = $('status');
+  el.className = kind;
+  el.textContent = text;
+  if (kind !== 'err' && text) setTimeout(() => { if (el.textContent === text) el.textContent = ''; }, 6000);
+}
+
+async function addImage(name, blob) {
+  const img = new Image();
+  const url = URL.createObjectURL(blob);
+  img.src = url;
+  await img.decode();
+  const prev = state.images.get(name);
+  if (prev?.url) URL.revokeObjectURL(prev.url);
+  state.images.set(name, { name, source: img, width: img.naturalWidth, height: img.naturalHeight, blob, url });
+}
+
+async function fetchBlob(url) {
+  let res;
+  try { res = await fetch(url); } catch (e) { throw new Error(`${url}: request failed (offline, or the server does not allow cross-origin requests / CORS)`); }
+  if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
+  return res.blob();
+}
+
+const isUrlLike = (s) => typeof s === 'string' && /^(data:|blob:|https?:\/\/|\.{0,2}\/|[\w.-]+\/)/i.test(s) || (typeof s === 'string' && IMAGE_RE.test(s));
+
+// Load an image reference: data: URL, absolute URL, or path relative to baseUrl.
+async function loadImageRef(name, ref, baseUrl) {
+  if (ref.startsWith('data:') || ref.startsWith('blob:')) return addImage(name, await (await fetch(ref)).blob());
+  if (!baseUrl && !/^https?:\/\//i.test(ref)) return; // a bare file name: expect the user to drop the file
+  return addImage(name, await fetchBlob(new URL(ref, baseUrl || location.href).href));
+}
+
+function splitBundle(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return { calibration: obj };
+  const { calibration, images, lines, settings, ...rest } = obj;
+  const restIsCalib = rest.cameras != null;
+  return {
+    calibration: calibration ?? (restIsCalib ? rest : (!images && !lines && !settings ? obj : null)),
+    images, lines, settings,
+  };
+}
+
+// obj may be a calibration, a lines file, or a bundle {calibration, images, lines, settings}
+async function loadObject(obj, { baseUrl = null } = {}) {
+  const { calibration, images, lines, settings } = splitBundle(obj);
+  const errors = [];
+  const jobs = [];
+  const bundled = new Set();
+  if (images && Object.keys(images).length) { state.images.clear(); state.assign = {}; }
+  if (images) {
+    const list = Array.isArray(images)
+      ? images.map((x) => (typeof x === 'string' ? { name: baseName(x) || 'image', ref: x } : { name: x.name, ref: x.data || x.url || x.src }))
+      : Object.entries(images).map(([name, ref]) => ({ name, ref }));
+    for (const { name } of list) bundled.add(baseName(name));
+    for (const { name, ref } of list) if (ref) jobs.push(loadImageRef(name, ref, baseUrl).catch((e) => errors.push(e.message)));
   }
-  for (const f of imgs) {
-    const url = URL.createObjectURL(f);
-    const img = new Image();
-    img.src = url;
-    try { await img.decode(); } catch { console.warn('could not decode', f.name); continue; }
-    state.images.set(f.name, { name: f.name, source: img, width: img.naturalWidth, height: img.naturalHeight });
-  }
-  let calibChanged = false;
-  for (const f of jsons) {
-    const text = await f.text();
-    let obj;
-    try { obj = JSON.parse(text); } catch (e) { $('calib-msg').className = 'msg err'; $('calib-msg').textContent = `✗ ${f.name}: ${e.message}`; continue; }
-    if (obj && Array.isArray(obj.lines)) setLines(obj.lines);
-    if (obj && (obj.cameras || (!obj.lines && typeof obj === 'object'))) {
-      const calibObj = obj.calibration || obj;
-      if (calibObj.cameras || !obj.lines) { $('calib').value = JSON.stringify(stripLines(calibObj), null, 2); calibChanged = true; }
+  if (calibration) {
+    for (const [i, raw] of calibCameraList(calibration).entries()) {
+      const ref = raw.image ?? raw.image_file ?? raw.file;
+      if (typeof ref !== 'string' || !isUrlLike(ref) || bundled.has(baseName(ref))) continue;
+      const already = [...state.images.keys()].some((k) => baseName(k) === baseName(ref));
+      if (already && !ref.startsWith('data:')) continue;
+      const name = ref.startsWith('data:') ? `${raw.name ?? 'cam' + i}.image` : ref;
+      if (ref.startsWith('data:')) state.assign[String(raw.name ?? raw.id ?? `cam${i}`)] = name;
+      jobs.push(loadImageRef(name, ref, baseUrl).catch((e) => errors.push(e.message)));
     }
   }
-  if (calibChanged) applyCalibration({ refit: true });
-  else { bindImages(); updateAll({ refit: false }); }
+  await Promise.all(jobs);
+  if (Array.isArray(lines)) setLines(lines);
+  if (settings) applySettings(settings);
+  if (calibration) {
+    $('calib').value = JSON.stringify(calibration, null, 2);
+    applyCalibration({ refit: true });
+  } else { bindImages(); updateAll({ refit: false }); }
+  return errors;
 }
-function stripLines(o) { if (o && o.lines) { const c = { ...o }; delete c.lines; return c; } return o; }
+
+async function loadItems(items) {
+  const queue = [...items];
+  const jsons = [];
+  const errors = [];
+  status('Loading…');
+  while (queue.length) {
+    const it = queue.shift();
+    const type = it.blob.type || mimeOf(it.name);
+    try {
+      if (/\.zip$/i.test(it.name) || type === 'application/zip' || type === 'application/x-zip-compressed') queue.push(...await readZip(await it.blob.arrayBuffer()));
+      else if (/\.json$/i.test(it.name) || type === 'application/json') jsons.push(it);
+      else if (type.startsWith('image/') || IMAGE_RE.test(it.name)) await addImage(it.name, it.blob);
+    } catch (e) { errors.push(`${it.name}: ${e.message}`); }
+  }
+  let loaded = false;
+  for (const it of jsons) {
+    try { errors.push(...await loadObject(JSON.parse(await it.blob.text()))); loaded = true; } catch (e) { errors.push(`${it.name}: ${e.message}`); }
+  }
+  if (!loaded) { bindImages(); updateAll({ refit: false }); }
+  status(errors.length ? '⚠ ' + errors.join(' · ') : `Loaded ${items.length} item(s)`, errors.length ? 'err' : 'ok');
+}
+
+async function loadFromUrl(url, extra = {}) {
+  status(`Fetching ${url}…`);
+  const abs = new URL(url, location.href).href;
+  const blob = await fetchBlob(abs);
+  const errors = [];
+  if (/\.zip(\?|#|$)/i.test(abs) || blob.type.includes('zip')) {
+    await loadItems((await readZip(await blob.arrayBuffer())));
+  } else {
+    errors.push(...await loadObject(JSON.parse(await blob.text()), { baseUrl: abs }));
+  }
+  if (extra.images) for (const u of extra.images) await loadImageRef(baseName(u), u, abs).catch((e) => errors.push(e.message));
+  if (extra.lines) {
+    try { setLines(JSON.parse(await (await fetchBlob(new URL(extra.lines, abs).href)).text()).lines || []); } catch (e) { errors.push(e.message); }
+  }
+  bindImages(); updateAll({ refit: false });
+  status(errors.length ? '⚠ ' + errors.join(' · ') : `Loaded ${url}`, errors.length ? 'err' : 'ok');
+}
 
 function setLines(lines) {
   state.lines = lines.filter((l) => l && l.camera != null && l.a && l.b).map((l) => ({ camera: String(l.camera), label: String(l.label ?? 'L1'), a: [+l.a[0], +l.a[1]], b: [+l.b[0], +l.b[1]] }));
@@ -554,11 +644,56 @@ function setLines(lines) {
 }
 function saveLines() { try { localStorage.setItem('projekt.lines', JSON.stringify(state.lines)); } catch {} }
 
+// view settings that can travel in a bundle or in URL parameters
+const SETTING_INPUTS = {
+  blend: 'set-blend', maxRange: 'set-range', groundZ: 'set-ground', up: 'set-up', gridStep: 'set-gridstep', checker: 'set-checker',
+  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
+};
+function applySettings(s) {
+  for (const [k, id] of Object.entries(SETTING_INPUTS)) {
+    if (s[k] == null) continue;
+    const el = $(id);
+    if (el.type === 'checkbox') el.checked = !!s[k]; else el.value = s[k];
+    el.dispatchEvent(new Event(el.type === 'checkbox' || el.tagName === 'SELECT' ? 'change' : 'input'));
+  }
+  if (s.layout) setLayout(s.layout);
+  if (s.camA != null) pendingAB.a = s.camA;
+  if (s.camB != null) pendingAB.b = s.camB;
+}
+const pendingAB = { a: null, b: null };
+function shareableSettings() {
+  const s = state.settings;
+  return { blend: s.blend, maxRange: s.maxRange, up: s.up, layout: s.layout, thrAngle: s.thrAngle, thrDist: s.thrDist, camA: state.cams[s.camA]?.cam.name, camB: state.cams[s.camB]?.cam.name };
+}
+
 // ---------------------------------------------------------------- camera list UI
 const NUDGES = [
   ['yaw', '°', 5, 0.01], ['pitch', '°', 5, 0.01], ['roll', '°', 5, 0.01],
   ['x', 'm', 0.5, 0.001], ['y', 'm', 0.5, 0.001], ['z', 'm', 0.5, 0.001],
 ];
+
+function camMeta(c) {
+  const cam = c.cam;
+  const [r, p, y] = bodyRPYdeg(cam);
+  const b = cam.baseIntr, n = cam.intrNudge;
+  const warns = [...cam.warnings, c.imgWarn].filter(Boolean);
+  return `${cam.width}×${cam.height} · ${cam.model} · image: ${c.imageKey ? esc(c.imageKey) : '<span class="w">none</span>'}<br>
+    position <b>${cam.C.map((v) => v.toFixed(3)).join(', ')}</b> m<br>
+    yaw <b>${y.toFixed(2)}°</b> · pitch <b>${p.toFixed(2)}°</b> · roll <b>${r.toFixed(2)}°</b> <span title="Orientation of an x-forward / y-left / z-up camera body in the z-up world">(body)</span><br>
+    f <b>${(b.fx + n.fx).toFixed(1)} / ${(b.fy + n.fy).toFixed(1)}</b> · c <b>${(b.cx + n.cx).toFixed(1)}, ${(b.cy + n.cy).toFixed(1)}</b> px (calibration resolution)
+    ${warns.map((w) => `<br><span class="w">⚠ ${esc(w)}</span>`).join('')}`;
+}
+
+function sliderRow(grid, label, unit, range, step, get, set) {
+  const lab = document.createElement('span'); lab.textContent = label; lab.title = unit;
+  const sl = document.createElement('input'); sl.type = 'range'; sl.min = -range; sl.max = range; sl.step = step; sl.value = get();
+  const num = document.createElement('input'); num.type = 'number'; num.step = step; num.value = get(); num.title = unit;
+  const apply = (v) => { set(+v || 0); sl.value = get(); num.value = +get().toFixed(4); onCameraMoved(); };
+  sl.addEventListener('input', () => apply(sl.value));
+  num.addEventListener('change', () => apply(num.value));
+  sl.addEventListener('dblclick', () => apply(0));
+  grid.append(lab, sl, num);
+}
 
 function renderCamList() {
   const el = $('cam-list');
@@ -568,14 +703,12 @@ function renderCamList() {
     const cam = c.cam;
     const div = document.createElement('div');
     div.className = 'cam';
-    const nudged = isNudged(cam);
-    const status = !c.imageKey ? '<span class="st bad">no image</span>' : nudged ? '<span class="st nudged">nudged</span>' : `<span class="st">${cam.model}</span>`;
     div.innerHTML = `
       <div class="cam-head">
         <input type="checkbox" ${c.visible ? 'checked' : ''} title="Show on the ground">
         <span class="sw" style="background:${c.color}"></span>
         <span class="nm" title="${esc(cam.name)}">${esc(cam.name)}</span>
-        ${status}
+        <span class="st"></span>
         <button class="tog">${c.open ? '▴' : 'Adjust'}</button>
       </div>`;
     const head = div.querySelector('.cam-head');
@@ -585,44 +718,55 @@ function renderCamList() {
     if (c.open) {
       const body = document.createElement('div');
       body.className = 'cam-body';
-      const warns = [...cam.warnings, c.imgWarn].filter(Boolean);
-      body.innerHTML = `<div class="meta">${cam.width}×${cam.height} · ${cam.model} · f ${cam.fx.toFixed(1)}/${cam.fy.toFixed(1)} · c ${cam.cx.toFixed(1)}, ${cam.cy.toFixed(1)}<br>
-        pos ${cam.C.map((v) => v.toFixed(3)).join(', ')} · image: ${c.imageKey ? esc(c.imageKey) : '<span class="w">none</span>'}
-        ${warns.map((w) => `<br><span class="w">⚠ ${esc(w)}</span>`).join('')}</div>`;
-      // manual image assignment
+      body.innerHTML = `<div class="meta">${camMeta(c)}</div>`;
       if (state.images.size) {
         const sel = document.createElement('select');
-        sel.innerHTML = `<option value="">(auto)</option>` + [...state.images.keys()].map((k) => `<option ${state.assign[cam.name] === k ? 'selected' : ''}>${esc(k)}</option>`).join('');
+        sel.innerHTML = `<option value="">image: auto</option>` + [...state.images.keys()].map((k) => `<option value="${esc(k)}" ${state.assign[cam.name] === k ? 'selected' : ''}>${esc(k)}</option>`).join('');
         sel.style.width = '100%'; sel.style.marginBottom = '6px';
         sel.addEventListener('change', () => { if (sel.value) state.assign[cam.name] = sel.value; else delete state.assign[cam.name]; bindImages(); updateAll(); });
         body.appendChild(sel);
       }
-      const grid = document.createElement('div');
-      grid.className = 'nudge';
+      const h1 = document.createElement('div'); h1.className = 'sub'; h1.textContent = 'Extrinsics (relative)';
+      const grid = document.createElement('div'); grid.className = 'nudge';
       for (const [key, unit, range, step] of NUDGES) {
-        const lab = document.createElement('span'); lab.textContent = key;
-        const sl = document.createElement('input'); sl.type = 'range'; sl.min = -range; sl.max = range; sl.step = step; sl.value = cam.nudge[key];
-        const num = document.createElement('input'); num.type = 'number'; num.step = step; num.value = cam.nudge[key]; num.title = unit;
-        const set = (v) => {
-          cam.nudge[key] = +v || 0;
-          sl.value = cam.nudge[key]; num.value = +cam.nudge[key].toFixed(4);
-          applyNudge(cam);
-          onCameraMoved();
-        };
-        sl.addEventListener('input', () => set(sl.value));
-        num.addEventListener('change', () => set(num.value));
-        grid.append(lab, sl, num);
+        sliderRow(grid, key, unit, range, step, () => cam.nudge[key], (v) => { cam.nudge[key] = v; applyNudge(cam); });
       }
-      body.appendChild(grid);
+      const h2 = document.createElement('div'); h2.className = 'sub'; h2.textContent = 'Intrinsics (px, relative)';
+      const grid2 = document.createElement('div'); grid2.className = 'nudge';
+      const b = cam.baseIntr;
+      const fr = Math.max(1, Math.round(b.fx * 0.05)), cr = Math.max(1, Math.round((cam.calibWidth || cam.width) * 0.03));
+      for (const [key, range] of [['fx', fr], ['fy', fr], ['cx', cr], ['cy', cr]]) {
+        sliderRow(grid2, key, 'px', range, 0.1, () => cam.intrNudge[key], (v) => { cam.intrNudge[key] = v; applyNudge(cam); });
+      }
+      body.append(h1, grid, h2, grid2);
       const row = document.createElement('div'); row.className = 'row';
-      const reset = document.createElement('button'); reset.textContent = 'Reset nudge';
-      reset.addEventListener('click', () => { for (const k in cam.nudge) cam.nudge[k] = 0; applyNudge(cam); onCameraMoved(); renderCamList(); });
+      const reset = document.createElement('button'); reset.textContent = 'Reset this camera';
+      reset.addEventListener('click', () => {
+        for (const k in cam.nudge) cam.nudge[k] = 0;
+        for (const k in cam.intrNudge) cam.intrNudge[k] = 0;
+        applyNudge(cam); onCameraMoved(); renderCamList();
+      });
       row.appendChild(reset);
       body.appendChild(row);
       div.appendChild(body);
     }
     el.appendChild(div);
   });
+  updateCamBadges();
+}
+
+function updateCamBadges() {
+  document.querySelectorAll('#cam-list .cam').forEach((div, i) => {
+    const c = state.cams[i]; if (!c) return;
+    const st = div.querySelector('.st');
+    const n = isNudged(c.cam);
+    st.className = 'st' + (!c.imageKey ? ' bad' : n ? ' nudged' : '');
+    st.textContent = !c.imageKey ? 'no image' : n ? 'adjusted' : c.cam.model;
+    const meta = div.querySelector('.meta');
+    if (meta) meta.innerHTML = camMeta(c);
+  });
+  const any = state.cams.some((c) => isNudged(c.cam));
+  $('nudge-bar').hidden = !any;
 }
 
 let movedTimer = null;
@@ -632,17 +776,16 @@ function onCameraMoved() {
   updateResults();
   drawImage();
   clearTimeout(movedTimer);
-  movedTimer = setTimeout(() => {
-    // refresh status badges without killing the slider being dragged
-    document.querySelectorAll('#cam-list .cam').forEach((div, i) => {
-      const c = state.cams[i]; if (!c) return;
-      const st = div.querySelector('.st');
-      if (st && c.imageKey) { const n = isNudged(c.cam); st.className = 'st' + (n ? ' nudged' : ''); st.textContent = n ? 'nudged' : c.cam.model; }
-    });
-  }, 150);
+  movedTimer = setTimeout(updateCamBadges, 80);
 }
 
 function renderAbSelects() {
+  for (const [k, key] of [['a', 'camA'], ['b', 'camB']]) {
+    if (pendingAB[k] != null) {
+      const idx = state.cams.findIndex((c) => c.cam.name === pendingAB[k]);
+      if (idx >= 0) { state.settings[key] = idx; pendingAB[k] = null; }
+    }
+  }
   for (const [id, key] of [['set-a', 'camA'], ['set-b', 'camB']]) {
     const sel = $(id);
     sel.innerHTML = state.cams.slice(0, MAX_CAMS).map((c, i) => `<option value="${i}" ${state.settings[key] === i ? 'selected' : ''}>${esc(c.cam.name)}</option>`).join('');
@@ -1029,21 +1172,33 @@ bindSetting('set-labels', 'labels', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
 
-document.querySelectorAll('.layout-switch [data-layout]').forEach((b) => b.addEventListener('click', () => {
-  state.settings.layout = b.dataset.layout;
-  document.querySelectorAll('.layout-switch [data-layout]').forEach((x) => x.classList.toggle('on', x === b));
+function setLayout(layout) {
+  if (!['2d', '3d', 'split'].includes(layout)) return;
+  state.settings.layout = layout;
+  document.querySelectorAll('.layout-switch [data-layout]').forEach((x) => x.classList.toggle('on', x.dataset.layout === layout));
   layoutPanes(); requestRender();
-}));
+}
+document.querySelectorAll('.layout-switch [data-layout]').forEach((b) => b.addEventListener('click', () => setLayout(b.dataset.layout)));
 $('btn-fit').addEventListener('click', fitViews);
 
 // ---------------------------------------------------------------- files, buttons
 const drop = $('drop');
-$('file-input').addEventListener('change', (e) => { loadFiles([...e.target.files]); e.target.value = ''; });
+$('file-input').addEventListener('change', (e) => { loadItems([...e.target.files].map((f) => ({ name: f.name, blob: f }))); e.target.value = ''; });
+$('folder-input').addEventListener('change', (e) => { loadItems([...e.target.files].map((f) => ({ name: f.webkitRelativePath || f.name, blob: f }))); e.target.value = ''; });
+$('btn-folder').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); $('folder-input').click(); });
 for (const t of [drop, document.body]) {
   t.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
   t.addEventListener('dragleave', (e) => { if (e.target === drop || e.target === document.body) drop.classList.remove('over'); });
-  t.addEventListener('drop', (e) => { e.preventDefault(); drop.classList.remove('over'); loadFiles([...e.dataTransfer.files]); });
+  t.addEventListener('drop', async (e) => {
+    e.preventDefault(); e.stopPropagation(); drop.classList.remove('over');
+    loadItems(await filesFromDataTransfer(e.dataTransfer));
+  });
 }
+$('btn-url').addEventListener('click', () => {
+  const u = $('url-input').value.trim();
+  if (u) loadFromUrl(u).catch((e) => status('⚠ ' + e.message, 'err'));
+});
+$('url-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-url').click(); });
 $('btn-apply').addEventListener('click', () => applyCalibration({ keepNudges: false, refit: true }));
 $('calib').addEventListener('keydown', (e) => { if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') applyCalibration({ refit: true }); });
 
@@ -1078,29 +1233,31 @@ function download(name, obj) {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
 
-function camListOf(root) {
-  const list = root.cameras ?? root;
-  if (Array.isArray(list)) return list;
-  return Object.values(list).filter((v) => v && typeof v === 'object');
+function currentCalibration() {
+  if (!state.calibRootText) return null;
+  return correctedCalibration(state.calibRootText, state.cams.map((c) => c.cam));
 }
-
-$('btn-export').addEventListener('click', () => {
-  if (!state.calibRootText) return;
-  const root = JSON.parse(state.calibRootText);
-  const list = camListOf(root);
-  state.cams.forEach((c, i) => {
-    if (!isNudged(c.cam) || !list[i]) return;
-    const raw = list[i];
-    const ext = { type: c.cam.extMeta.type, camera_frame: c.cam.extMeta.frame, matrix: exportExtrinsics(c.cam) };
-    if (raw.extrinsics) raw.extrinsics = ext;
-    else if (raw.pose) raw.pose = ext;
-    else {
-      for (const k of ['matrix', 'T', 'transform', 'translation', 't', 'position', 'tvec', 'rotation', 'rotation_matrix', 'R', 'quaternion_wxyz', 'quaternion_xyzw', 'rpy_deg', 'rpy_rad', 'rpy', 'ypr_deg', 'rotation_vector', 'rvec', 'type']) delete raw[k];
-      raw.extrinsics = ext;
-    }
-  });
-  download('calibration_corrected.json', root);
-});
+function downloadCalibration() {
+  const calib = currentCalibration();
+  if (!calib) return status('Nothing to download: load a calibration first', 'err');
+  const adjusted = state.cams.some((c) => isNudged(c.cam));
+  download(adjusted ? 'calibration_adjusted.json' : 'calibration.json', calib);
+}
+function bakeAdjustments() {
+  const calib = currentCalibration();
+  if (!calib) return;
+  $('calib').value = JSON.stringify(calib, null, 2);
+  applyCalibration({ keepNudges: false, refit: false });
+  status('Adjustments written into the calibration JSON', 'ok');
+}
+function resetAll() {
+  for (const c of state.cams) { for (const k in c.cam.nudge) c.cam.nudge[k] = 0; for (const k in c.cam.intrNudge) c.cam.intrNudge[k] = 0; applyNudge(c.cam); }
+  onCameraMoved(); renderCamList();
+}
+$('btn-export').addEventListener('click', downloadCalibration);
+$('btn-dl-calib2').addEventListener('click', downloadCalibration);
+$('btn-bake').addEventListener('click', bakeAdjustments);
+$('btn-reset-all').addEventListener('click', resetAll);
 $('btn-save-lines').addEventListener('click', () => download('ground_lines.json', { lines: state.lines }));
 $('btn-newlabel').addEventListener('click', () => { const l = nextLabel(); $('line-label').value = l; state.selectedLabel = l; state.selectedLine = null; updateResults(); drawImage(); requestRender(); });
 $('btn-clearcam').addEventListener('click', () => {
@@ -1111,7 +1268,136 @@ $('btn-clearcam').addEventListener('click', () => {
 });
 $('btn-help').addEventListener('click', () => $('help').showModal());
 
-$('btn-demo').addEventListener('click', async () => {
+// ---------------------------------------------------------------- share & download dialog
+const FORMAT_EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
+const compressCache = new Map();
+
+async function imageForCamera(c, opts) {
+  const im = state.images.get(c.imageKey);
+  const key = [c.imageKey, opts.maxWidth, opts.format, opts.quality, opts.gray].join('|');
+  if (compressCache.get(key)?.source !== im.source) compressCache.set(key, { source: im.source, result: await compressImage(im.source, opts) });
+  return { im, r: compressCache.get(key).result };
+}
+
+// Build a bundle: corrected calibration + (re-encoded) images + lines + view settings.
+async function buildBundle(opts) {
+  const calibration = currentCalibration();
+  if (!calibration) throw new Error('load a calibration first');
+  const list = calibCameraList(calibration);
+  const images = {};
+  const report = [];
+  const scale = {};
+  if (opts.images) {
+    for (const [i, c] of state.cams.entries()) {
+      if (!c.imageKey || !list[i]) continue;
+      let blob, width, height, s = 1;
+      const im = state.images.get(c.imageKey);
+      if (opts.original && im.blob) { blob = im.blob; width = im.width; height = im.height; }
+      else {
+        const { r } = await imageForCamera(c, opts.original ? { maxWidth: 0, format: 'image/png', quality: 1, gray: false } : opts);
+        ({ blob, width, height } = r); s = r.scale;
+      }
+      const ext = FORMAT_EXT[blob.type] || (IMAGE_RE.exec(c.imageKey)?.[1] ?? 'img');
+      const name = `${c.cam.name}.${ext}`;
+      images[name] = await blobToDataURL(blob);
+      const raw = list[i];
+      delete raw.image_file; delete raw.file;
+      raw.image = name;
+      // intrinsics are given for the original image: record its size so the smaller copy is rescaled
+      if (c.cam.calibWidth == null) { raw.width = im.width; raw.height = im.height; }
+      scale[c.cam.name] = s;
+      report.push({ name, width, height, bytes: blob.size, type: blob.type });
+    }
+  }
+  const bundle = { projekt: 1, calibration };
+  if (opts.images) bundle.images = images;
+  if (opts.lines && state.lines.length) {
+    bundle.lines = state.lines.map((l) => {
+      const s = scale[l.camera] ?? 1;
+      return { ...l, a: l.a.map((v) => Math.round(v * s * 100) / 100), b: l.b.map((v) => Math.round(v * s * 100) / 100) };
+    });
+  }
+  if (opts.settings) bundle.settings = shareableSettings();
+  return { bundle, report };
+}
+
+function shareOpts() {
+  return {
+    images: $('sh-images').checked, lines: $('sh-lines').checked, settings: $('sh-settings').checked,
+    maxWidth: +$('sh-width').value, format: $('sh-format').value, quality: +$('sh-quality').value, gray: $('sh-gray').checked,
+  };
+}
+const baseLink = () => location.origin + location.pathname;
+const kb = (n) => (n / 1024).toFixed(n < 10240 ? 1 : 0) + ' KB';
+
+function verdict(len) {
+  if (len <= 2000) return ['ok', 'Tiny: works everywhere, including old tools and most QR codes (≈ 2.9 KB max).'];
+  if (len <= 40000) return ['ok', 'Fine in every browser and short enough to paste into chat apps (Slack allows 40,000 characters per message).'];
+  if (len <= 1000000) return ['warn', 'Opens in Chrome, Edge, Firefox and Safari, but too long for most chat messages and e-mail clients. Share it as a file or via a link shortener that accepts long URLs, or host the data and use a ?config= link.'];
+  if (len <= 2097152) return ['warn', 'Chrome and Edge only (2 MB URL limit). Firefox rejects URLs over 1 MB. Reduce the image width or quality, or use greyscale.'];
+  return ['bad', 'Too long: above the 2 MB URL limit of every browser. Reduce the image width/quality, drop images, or host the files and use a ?config= link.'];
+}
+
+let shareSeq = 0;
+async function updateShare() {
+  const seq = ++shareSeq;
+  const out = $('sh-result');
+  $('sh-quality-val').textContent = (+$('sh-quality').value).toFixed(2);
+  if (!state.calibRootText) { out.innerHTML = '<p class="empty">Load a calibration first.</p>'; return; }
+  out.innerHTML = '<p class="empty">Compressing…</p>';
+  try {
+    const { bundle, report } = await buildBundle(shareOpts());
+    const encoded = await encodeBundle(bundle);
+    if (seq !== shareSeq) return;
+    const url = `${baseLink()}#b=${encoded}`;
+    const [cls, text] = verdict(url.length);
+    const typeNote = report.some((r) => r.type !== $('sh-format').value) && $('sh-images').checked
+      ? `<p class="warn">This browser cannot encode ${$('sh-format').value}; it fell back to ${report[0]?.type}. Try JPEG.</p>` : '';
+    out.innerHTML = `
+      <table><thead><tr><th>Image</th><th>Size</th><th>Bytes</th></tr></thead><tbody>
+      ${report.map((r) => `<tr><td>${esc(r.name)}</td><td>${r.width}×${r.height}</td><td>${kb(r.bytes)}</td></tr>`).join('') || '<tr><td colspan="3" class="na">no images</td></tr>'}
+      </tbody></table>
+      ${typeNote}
+      <p class="summary">Link length: <b>${url.length.toLocaleString()}</b> characters (${kb(url.length)})</p>
+      <p class="verdict ${cls}">${text}</p>
+      <textarea readonly class="link">${esc(url.length > 4000 ? url.slice(0, 4000) + '… (truncated here; use Copy)' : url)}</textarea>
+      <div class="row"><button class="primary" id="sh-copy">Copy link</button><button id="sh-open">Open in new tab</button></div>`;
+    $('sh-copy').addEventListener('click', async () => {
+      try { await navigator.clipboard.writeText(url); $('sh-copy').textContent = 'Copied ✓'; }
+      catch { status('Clipboard not available; select the text instead', 'err'); }
+    });
+    $('sh-open').addEventListener('click', () => window.open(url, '_blank'));
+  } catch (e) {
+    if (seq === shareSeq) out.innerHTML = `<p class="fail">${esc(e.message)}</p>`;
+  }
+}
+let shareTimer = null;
+for (const id of ['sh-images', 'sh-lines', 'sh-settings', 'sh-width', 'sh-format', 'sh-quality', 'sh-gray']) {
+  $(id).addEventListener('input', () => { clearTimeout(shareTimer); shareTimer = setTimeout(updateShare, 250); });
+}
+function updateConfigLink() {
+  const u = $('sh-config-url').value.trim();
+  const out = $('sh-config-link');
+  if (!u) { out.value = ''; return; }
+  const p = new URLSearchParams({ config: u });
+  const s = state.settings;
+  if ($('sh-config-settings').checked) { p.set('blend', s.blend); p.set('range', s.maxRange); p.set('layout', s.layout); }
+  out.value = `${baseLink()}?${p}`;
+}
+$('sh-config-url').addEventListener('input', updateConfigLink);
+$('sh-config-settings').addEventListener('change', updateConfigLink);
+$('btn-share').addEventListener('click', () => { $('share').showModal(); updateShare(); updateConfigLink(); });
+$('sh-dl-calib').addEventListener('click', downloadCalibration);
+$('sh-dl-lines').addEventListener('click', () => download('ground_lines.json', { lines: state.lines }));
+$('sh-dl-bundle').addEventListener('click', async () => {
+  try {
+    const { bundle } = await buildBundle({ images: true, lines: true, settings: true, original: true });
+    download('projekt_bundle.json', bundle);
+  } catch (e) { status('⚠ ' + e.message, 'err'); }
+});
+
+// ---------------------------------------------------------------- demo
+async function loadDemo() {
   $('busy').hidden = false;
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
@@ -1129,19 +1415,53 @@ $('btn-demo').addEventListener('click', async () => {
   state.settings.camA = 0; state.settings.camB = 2; renderAbSelects(); refreshMaterial();
   selectCam(2);
   $('busy').hidden = true;
-});
+}
+$('btn-demo').addEventListener('click', loadDemo);
 
 // ---------------------------------------------------------------- startup
-(function init() {
+function urlSettings(params) {
+  const s = {};
+  const map = { blend: 'blend', range: 'maxRange', layout: 'layout', up: 'up', ground: 'groundZ', grid: 'gridStep', a: 'camA', b: 'camB' };
+  for (const [p, k] of Object.entries(map)) if (params.has(p)) s[k] = ['maxRange', 'groundZ', 'gridStep'].includes(k) ? +params.get(p) : params.get(p);
+  return s;
+}
+
+async function loadFromLocation() {
+  const params = new URLSearchParams(location.search);
+  const hash = new URLSearchParams(location.hash.slice(1));
+  const embedded = hash.get('b');
+  try {
+    if (embedded) {
+      $('busy').textContent = 'Unpacking embedded data…'; $('busy').hidden = false;
+      const obj = await decodeBundle(embedded);
+      state.images.clear(); state.assign = {}; state.lines = [];
+      const errors = await loadObject(obj);
+      status(errors.length ? '⚠ ' + errors.join(' · ') : 'Loaded data embedded in the link', errors.length ? 'err' : 'ok');
+    } else if (params.get('config')) {
+      state.lines = [];
+      await loadFromUrl(params.get('config'), { images: params.getAll('image'), lines: params.get('lines') });
+    } else if (params.has('demo')) {
+      await loadDemo();
+    } else return false;
+  } catch (e) {
+    status('⚠ Could not load from the link: ' + e.message, 'err');
+  } finally { $('busy').hidden = true; }
+  applySettings(urlSettings(params));
+  renderAbSelects(); refreshMaterial();
+  return true;
+}
+window.addEventListener('hashchange', () => { if (new URLSearchParams(location.hash.slice(1)).get('b')) loadFromLocation(); });
+
+(async function init() {
   layoutPanes();
+  updateAll({ refit: true });
+  if (await loadFromLocation()) { requestRender(); return; }
   let saved = null, savedLines = null;
   try { saved = localStorage.getItem('projekt.calib'); savedLines = JSON.parse(localStorage.getItem('projekt.lines') || 'null'); } catch {}
   if (Array.isArray(savedLines)) state.lines = savedLines;
   if (saved) { $('calib').value = saved; applyCalibration({ refit: true }); }
-  else { updateAll({ refit: true }); }
-  if (new URLSearchParams(location.search).has('demo')) $('btn-demo').click();
   requestRender();
 })();
 
 // debugging handle
-window.projekt = { state, render: requestRender };
+window.projekt = { state, render: requestRender, buildBundle, encodeBundle, decodeBundle };

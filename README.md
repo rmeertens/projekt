@@ -6,14 +6,37 @@ Live at **https://projekt.meertens.dev** (static site, everything runs in the br
 
 ## What it does
 
-- Load camera images plus a calibration JSON with intrinsics (pinhole/OpenCV or fisheye/Kannala-Brandt) and extrinsics.
-- Every ground pixel is projected into each camera on the GPU and the images are blended into a **2D bird's-eye view** and a **3D view** (with camera frustums).
-- Blend modes: feathered average, tinted per camera, checkerboard, nearest camera, and difference A vs B (red/cyan shows misalignment).
-- **Line alignment check**: mark the same painted line (same label) in two or more camera images. The tool projects each one to the ground and reports the angle and perpendicular offset between them, with pass/fail thresholds. Other cameras' lines are reprojected (dashed) into the current image.
-- **Nudge** yaw/pitch/roll/xyz per camera to fix the misalignment, then **Export corrected** calibration in your original conventions.
-- **Load demo** renders a synthetic surround-view rig (4 fisheye + 1 pinhole) whose left camera is off by 1.5° yaw and 1° pitch.
+- Every ground pixel is projected into each camera on the GPU (pinhole/OpenCV or fisheye/Kannala-Brandt) and the images are blended into a **2D bird's-eye view** and a **3D view** with camera frustums.
+- Blend modes: feathered average, tinted per camera, checkerboard, nearest camera, difference A vs B (red/cyan shows misalignment).
+- **Line alignment check**: mark the same painted line (same label) in two or more images; the tool reports angle and offset between their ground projections, with pass/fail thresholds.
+- **Adjust** each camera's yaw/pitch/roll/xyz and fx/fy/cx/cy with sliders, then **download the calibration** with the changes written back in your own format (matrix stays a matrix, quaternion a quaternion, rpy stays rpy, K stays K).
 
-See "How it works" in the app for the calibration JSON format.
+## Three ways to load data
+
+1. **Upload**: drop images + calibration JSON, a folder, a `.zip`, or a bundle JSON. Nothing is uploaded anywhere.
+2. **From a URL**: `https://projekt.meertens.dev/?config=<url>` fetches a calibration JSON (relative `image` paths are fetched next to it), a bundle JSON or a `.zip`. Extras: `&lines=<url>`, `&image=<url>` (repeatable), `&blend=`, `&range=`, `&layout=2d|3d|split`, `&up=x|y`, `&ground=`, `&a=<cam>&b=<cam>`. The host must allow CORS (raw.githubusercontent.com does).
+   Example: [`?config=examples/demo-rig/calibration.json&lines=lines.json`](https://projekt.meertens.dev/?config=examples/demo-rig/calibration.json&lines=lines.json)
+3. **Inside the link**: `#b=<base64url(deflate-raw(bundle JSON))>`. Build it in the app (*Share / download*) or with `tools/make_link.py calibration.json images... --max-width 480`.
+
+### Limits for links with embedded data
+
+- The data sits after `#`, which is never sent to the server, so only browser limits apply: **Chrome/Edge 2 MB, Firefox 1 MB**.
+- Chat apps are stricter: Slack caps messages at 40,000 characters.
+- Link length ≈ 1.2–1.35 × the compressed image bytes. On the demo (five 960×640 images): WebP 480 px q0.6 → 34 k characters, 320 px greyscale q0.5 → 18 k, 160 px greyscale → 8.6 k, calibration + lines only → 1.3 k. Real photos are larger; the dialog shows the exact size.
+- To shrink: lower the max width first, then quality, then greyscale; WebP is ~1.7× smaller than JPEG. Intrinsics and line coordinates are rescaled automatically.
+
+### Bundle format
+
+```json
+{
+  "calibration": { "cameras": [ ... ] },
+  "images": { "front.jpg": "data:image/jpeg;base64,...", "left.jpg": "left.jpg" },
+  "lines": [ { "camera": "front", "label": "L1", "a": [100, 200], "b": [300, 220] } ],
+  "settings": { "blend": "tinted", "maxRange": 15 }
+}
+```
+
+The calibration format is documented under "How it works" in the app; `examples/demo-rig/calibration.json` is a complete example.
 
 ## Development
 

@@ -15,7 +15,9 @@
 <header>
   <div class="brand"><span class="logo">◭</span> Projekt <span class="sub">camera → ground plane alignment check</span></div>
   <div class="actions">
-    <button id="btn-demo" class="primary">Load demo</button>
+    <span id="status"></span>
+    <button id="btn-demo">Load demo</button>
+    <button id="btn-share" class="primary">Share / download</button>
     <button id="btn-help">How it works</button>
   </div>
 </header>
@@ -25,10 +27,15 @@
     <section>
       <h2>1 · Data</h2>
       <label id="drop" class="drop">
-        <input id="file-input" type="file" multiple accept="image/*,.json,application/json">
+        <input id="file-input" type="file" multiple accept="image/*,.json,application/json,.zip,application/zip">
         <strong>Drop images + calibration JSON</strong>
-        <span>or click to choose files. Images are matched to cameras by the <code>image</code> file name, otherwise by order. Everything stays in your browser.</span>
+        <span>or a folder, a <code>.zip</code>, or a bundle <code>.json</code>. Click to choose files, or <a href="#" id="btn-folder">pick a folder</a>. Images are matched to cameras by the <code>image</code> file name, otherwise by order. Nothing is uploaded.</span>
       </label>
+      <input id="folder-input" type="file" webkitdirectory multiple hidden>
+      <div class="url-row">
+        <input id="url-input" type="url" placeholder="…or load from a URL (JSON, bundle or .zip)">
+        <button id="btn-url">Load</button>
+      </div>
       <div id="unmatched"></div>
     </section>
 
@@ -38,13 +45,19 @@
       <div class="row">
         <button id="btn-apply" class="primary">Apply</button>
         <button id="btn-template">Template</button>
-        <button id="btn-export" title="Download the calibration with your nudges baked in">Export corrected</button>
+        <button id="btn-export" title="Download the calibration with your adjustments written in, in its original format">Download</button>
       </div>
       <div id="calib-msg" class="msg"></div>
     </section>
 
     <section>
-      <h2>3 · Cameras</h2>
+      <h2>3 · Cameras <span class="hint">· Adjust to tweak extrinsics/intrinsics</span></h2>
+      <div id="nudge-bar" class="nudge-bar" hidden>
+        <span>Cameras adjusted.</span>
+        <button id="btn-dl-calib2" class="primary" title="Download the calibration with the adjustments, in its original format">Download calibration</button>
+        <button id="btn-bake" title="Write the adjustments into the JSON editor above">Write to JSON</button>
+        <button id="btn-reset-all">Reset all</button>
+      </div>
       <div id="cam-list" class="cam-list"><p class="empty">No cameras yet.</p></div>
     </section>
 
@@ -134,8 +147,30 @@
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
     <li><b>Look</b> at the 2D bird's-eye view and the 3D view. <i>Tinted</i> or <i>Difference A vs B</i> blending makes ghosting obvious: doubled lines mean misalignment.</li>
     <li><b>Measure</b>: in the image panel, drag along a ground line and give it a label. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.</li>
-    <li><b>Fix</b>: nudge yaw/pitch/roll/position per camera and watch the numbers. <i>Export corrected</i> writes the adjusted extrinsics back in your own conventions.</li>
+    <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
+
+  <h3>Three ways to get data in</h3>
+  <ol>
+    <li><b>Upload</b>: drop images + calibration JSON, a whole folder, a <code>.zip</code> of both, or a single bundle JSON (see below). Nothing leaves your browser.</li>
+    <li><b>From a URL</b>: <code>?config=&lt;url&gt;</code> fetches a calibration JSON (relative <code>image</code> paths are fetched relative to it), a bundle JSON or a <code>.zip</code>. Optional: <code>&amp;image=&lt;url&gt;</code> (repeatable), <code>&amp;lines=&lt;url&gt;</code>, and view settings <code>&amp;blend=average|tinted|checker|nearest|difference&amp;range=15&amp;layout=2d|3d|split&amp;up=x|y&amp;ground=0&amp;a=&lt;cam&gt;&amp;b=&lt;cam&gt;</code>. The server must send CORS headers. Example: <a href="?config=examples/demo-rig/calibration.json&amp;lines=lines.json">?config=examples/demo-rig/calibration.json&amp;lines=lines.json</a>.</li>
+    <li><b>Inside the link</b>: <code>#b=&lt;data&gt;</code> where data is <code>base64url( deflate-raw( UTF-8 bundle JSON ) )</code>. Build one with <i>Share / download</i>, or with <code>tools/make_link.py</code> from the repository.</li>
+  </ol>
+  <h3>Limits of links with embedded data</h3>
+  <ul>
+    <li>Chrome and Edge accept URLs up to 2 MB (2,097,152 characters); Firefox up to 1 MB. The part after <code>#</code> is never sent to the server, so server limits don't apply.</li>
+    <li>Chat apps and e-mail are the real bottleneck: Slack messages are capped at 40,000 characters, and many tools truncate long links. Calibration + lines alone is usually 1–3 KB.</li>
+    <li>Images dominate the size. Base64 adds 33 % and deflate can't shrink already-compressed WebP/JPEG, so link length ≈ 1.2–1.35 × the total image bytes. Measured on the demo (five 960×640 images): WebP 480 px q0.6 → 34,000 characters; 320 px greyscale q0.5 → 18,000; 160 px greyscale → 8,600; 960 px q0.8 → 117,000; JPEG is ~1.7× larger than WebP at the same settings. Real photos have more texture and come out larger, so check the size the <i>Share</i> dialog shows.</li>
+    <li>To fit: lower the max width first (bytes scale with pixel count), then quality, then use greyscale; WebP is ~25–35 % smaller than JPEG. Intrinsics and marked lines are rescaled automatically, but alignment can only be judged to about one pixel of the smaller image.</li>
+    <li>Too big anyway? Download the bundle, host it (e.g. in a GitHub repo) and share a <code>?config=</code> link instead.</li>
+  </ul>
+  <h3>Bundle JSON</h3>
+<pre>{
+  "calibration": { "cameras": [ ... as below ... ] },
+  "images": { "front.jpg": "data:image/jpeg;base64,..." , "left.jpg": "left.jpg" },  // data URLs or (relative) URLs
+  "lines":  [ { "camera": "front", "label": "L1", "a": [u, v], "b": [u, v] } ],          // optional, image pixels
+  "settings": { "blend": "tinted", "maxRange": 15, "layout": "split" }                      // optional
+}</pre>
   <h3>Calibration JSON</h3>
 <pre>{
   "world_up": "z",            // "z" (default), "y" or "-y"
@@ -162,6 +197,47 @@
   ]
 }</pre>
   <p>The tool is static and runs fully in your browser; nothing is uploaded. Nudges: <i>yaw</i> turns about world Z, <i>pitch</i> tilts the optical axis down (+), <i>roll</i> rotates about the optical axis; <i>x/y/z</i> shift the camera in world metres.</p>
+</dialog>
+
+
+<dialog id="share">
+  <form method="dialog"><button class="close">×</button></form>
+  <h2>Share / download</h2>
+
+  <h3>Download</h3>
+  <div class="row">
+    <button id="sh-dl-calib" class="primary">Calibration (.json)</button>
+    <button id="sh-dl-bundle">Bundle: calibration + full-res images + lines (.json)</button>
+    <button id="sh-dl-lines">Lines (.json)</button>
+  </div>
+  <p class="note">The calibration keeps your own format (matrix, quaternion, roll/pitch/yaw, K…) with your adjustments written in. A bundle can be dropped back onto the page, or hosted and opened with <code>?config=</code>.</p>
+
+  <h3>Link with the data inside it</h3>
+  <p class="note">Everything is packed into the part of the link after <code>#</code>, which browsers never send to a server, so it stays private and the site's server limits don't apply. Only the browser's URL limit does, so the images are shrunk and recompressed here first.</p>
+  <div class="share-opts">
+    <label><input id="sh-images" type="checkbox" checked> images</label>
+    <label><input id="sh-lines" type="checkbox" checked> marked lines</label>
+    <label><input id="sh-settings" type="checkbox" checked> view settings</label>
+    <label>max width
+      <select id="sh-width">
+        <option value="160">160 px</option><option value="240">240 px</option><option value="320">320 px</option>
+        <option value="480" selected>480 px</option><option value="640">640 px</option><option value="960">960 px</option>
+        <option value="1280">1280 px</option><option value="0">original</option>
+      </select>
+    </label>
+    <label>format
+      <select id="sh-format"><option value="image/webp">WebP</option><option value="image/jpeg">JPEG</option></select>
+    </label>
+    <label>quality <input id="sh-quality" type="range" min="0.2" max="0.95" step="0.05" value="0.6"> <span id="sh-quality-val">0.60</span></label>
+    <label><input id="sh-gray" type="checkbox"> greyscale</label>
+  </div>
+  <div id="sh-result"></div>
+
+  <h3>Link to data hosted elsewhere</h3>
+  <p class="note">Host a calibration JSON (image paths are resolved relative to it), a bundle JSON, or a <code>.zip</code>, and point the page at it. The host must allow cross-origin requests (CORS): <code>raw.githubusercontent.com</code>, <code>gist.githubusercontent.com</code> and S3/GCS buckets with CORS enabled work.</p>
+  <div class="url-row"><input id="sh-config-url" type="url" placeholder="https://raw.githubusercontent.com/you/repo/main/rig/calibration.json"></div>
+  <label class="note"><input id="sh-config-settings" type="checkbox" checked> include current view settings</label>
+  <textarea id="sh-config-link" class="link" readonly placeholder="link appears here"></textarea>
 </dialog>
 
 <script type="module" src="js/app.js"></script>

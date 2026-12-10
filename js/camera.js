@@ -216,6 +216,8 @@ export function parseCalibration(json) {
       baseR: ext.R, baseC: ext.C, extMeta: ext.meta,
       R: ext.R, C: ext.C,
       nudge: { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0 },
+      intrNudge: { fx: 0, fy: 0, cx: 0, cy: 0 },
+      imgScale: [1, 1],
       warnings: w,
       raw: c,
     };
@@ -226,15 +228,23 @@ export function parseCalibration(json) {
 
 // Re-derive intrinsics for an image of a different resolution than the calibration.
 export function fitToImage(cam, w, h) {
-  const b = cam.baseIntr;
   cam.width = w; cam.height = h;
+  let msg = null;
+  cam.imgScale = [1, 1];
   if (cam.calibWidth && cam.calibHeight && (cam.calibWidth !== w || cam.calibHeight !== h)) {
-    const sx = w / cam.calibWidth, sy = h / cam.calibHeight;
-    cam.fx = b.fx * sx; cam.fy = b.fy * sy; cam.cx = b.cx * sx; cam.cy = b.cy * sy; cam.skew = b.skew * sx;
-    return `image is ${w}×${h} but calibration is ${cam.calibWidth}×${cam.calibHeight}; intrinsics scaled`;
+    cam.imgScale = [w / cam.calibWidth, h / cam.calibHeight];
+    msg = `image is ${w}×${h} but calibration is ${cam.calibWidth}×${cam.calibHeight}; intrinsics scaled`;
   }
-  Object.assign(cam, { fx: b.fx, fy: b.fy, cx: b.cx, cy: b.cy, skew: b.skew });
-  return null;
+  applyIntrinsics(cam);
+  return msg;
+}
+
+// effective intrinsics = (calibration values + user tweak) scaled to the loaded image
+export function applyIntrinsics(cam) {
+  const b = cam.baseIntr, n = cam.intrNudge, [sx, sy] = cam.imgScale;
+  cam.fx = (b.fx + n.fx) * sx; cam.fy = (b.fy + n.fy) * sy;
+  cam.cx = (b.cx + n.cx) * sx; cam.cy = (b.cy + n.cy) * sy;
+  cam.skew = b.skew * sx;
 }
 
 // Apply the user's nudge: yaw about world Z (through the camera centre),
@@ -243,10 +253,17 @@ export function applyNudge(cam) {
   const n = cam.nudge;
   cam.R = M3.mul(M3.rz(n.yaw * DEG), M3.mul(cam.baseR, M3.mul(M3.rx(-n.pitch * DEG), M3.rz(n.roll * DEG))));
   cam.C = add(cam.baseC, [n.x, n.y, n.z]);
+  applyIntrinsics(cam);
 }
 
-export function isNudged(cam) {
-  return Object.values(cam.nudge).some((v) => Math.abs(v) > 1e-12);
+const nz = (o) => Object.values(o).some((v) => Math.abs(v) > 1e-12);
+export const isExtrNudged = (cam) => nz(cam.nudge);
+export const isIntrNudged = (cam) => nz(cam.intrNudge);
+export const isNudged = (cam) => isExtrNudged(cam) || isIntrNudged(cam);
+
+// roll/pitch/yaw (deg) of the camera body (x forward, y left, z up) in the internal z-up world
+export function bodyRPYdeg(cam) {
+  return M3.toRPY(M3.mul(cam.R, M3.T(R_BODY_FROM_OPTICAL))).map((v) => v / DEG);
 }
 
 // 4x4 (row-major nested) extrinsics in the user's original conventions
@@ -263,6 +280,107 @@ export function exportExtrinsics(cam) {
     [r(R[6]), r(R[7]), r(R[8]), r(t[2])],
     [0, 0, 0, 1],
   ];
+}
+
+// ---------- writing a corrected calibration in the user's own format ----------
+function quatFromR(R) {
+  const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = R;
+  const tr = m00 + m11 + m22;
+  let w, x, y, z;
+  if (tr > 0) { const S = Math.sqrt(tr + 1) * 2; w = 0.25 * S; x = (m21 - m12) / S; y = (m02 - m20) / S; z = (m10 - m01) / S; }
+  else if (m00 > m11 && m00 > m22) { const S = Math.sqrt(1 + m00 - m11 - m22) * 2; w = (m21 - m12) / S; x = 0.25 * S; y = (m01 + m10) / S; z = (m02 + m20) / S; }
+  else if (m11 > m22) { const S = Math.sqrt(1 + m11 - m00 - m22) * 2; w = (m02 - m20) / S; x = (m01 + m10) / S; y = 0.25 * S; z = (m12 + m21) / S; }
+  else { const S = Math.sqrt(1 + m22 - m00 - m11) * 2; w = (m10 - m01) / S; x = (m02 + m20) / S; y = (m12 + m21) / S; z = 0.25 * S; }
+  return [w, x, y, z];
+}
+const rnd = (v, d = 9) => Math.round(v * 10 ** d) / 10 ** d;
+
+function shapeMatrix(orig, rows) {
+  // rows: nested matrix to write; keep the original's nesting / size where possible
+  const flatRows = rows.flat();
+  if (Array.isArray(orig) && !Array.isArray(orig[0])) return orig.length === 12 ? rows.slice(0, 3).flat() : orig.length === 9 ? flatRows.slice(0, 9) : flatRows;
+  if (Array.isArray(orig) && orig.length === 3 && rows.length === 4) return rows.slice(0, 3);
+  return rows;
+}
+
+function writeExtrinsics(raw, cam) {
+  const M = exportExtrinsics(cam);
+  const R = [M[0][0], M[0][1], M[0][2], M[1][0], M[1][1], M[1][2], M[2][0], M[2][1], M[2][2]];
+  const t = [M[0][3], M[1][3], M[2][3]];
+  const E = raw.extrinsics || raw.pose || raw;
+  for (const k of ['matrix', 'T', 'transform', 'T_cam_world', 'T_world_cam']) {
+    if (E[k] != null && Array.isArray(E[k]) && E[k].flat().length >= 12) { E[k] = shapeMatrix(E[k], M); return; }
+  }
+  const tk = ['translation', 't', 'position', 'tvec'].find((k) => E[k] != null) || 'translation';
+  E[tk] = Array.isArray(E[tk]) || E[tk] == null ? t : { ...E[tk], x: t[0], y: t[1], z: t[2] };
+  const R3 = [R.slice(0, 3), R.slice(3, 6), R.slice(6, 9)];
+  const holder = E.rotation && typeof E.rotation === 'object' && !Array.isArray(E.rotation) ? E.rotation : E;
+  let q = quatFromR(R);
+  const matchSign = (orig) => { if (orig[0] * q[0] + orig[1] * q[1] + orig[2] * q[2] + orig[3] * q[3] < 0) q = q.map((v) => -v); };
+  const rpy = M3.toRPY(R);
+  if (E.rotation_matrix != null) E.rotation_matrix = shapeMatrix(E.rotation_matrix, R3);
+  else if (E.R != null) E.R = shapeMatrix(E.R, R3);
+  else if (Array.isArray(E.rotation)) E.rotation = shapeMatrix(E.rotation, R3);
+  else if (holder !== E && holder.matrix != null) holder.matrix = shapeMatrix(holder.matrix, R3);
+  else if (holder.quaternion_wxyz || holder.qwxyz) {
+    const k = holder.quaternion_wxyz ? 'quaternion_wxyz' : 'qwxyz';
+    matchSign(holder[k]); holder[k] = q.map((v) => rnd(v));
+  } else if (holder.quaternion_xyzw || holder.qxyzw) {
+    const k = holder.quaternion_xyzw ? 'quaternion_xyzw' : 'qxyzw';
+    const o = holder[k]; matchSign([o[3], o[0], o[1], o[2]]); holder[k] = [q[1], q[2], q[3], q[0]].map((v) => rnd(v));
+  } else if (holder.quaternion && typeof holder.quaternion === 'object') {
+    const o = holder.quaternion; matchSign([o.w, o.x, o.y, o.z]);
+    holder.quaternion = { w: rnd(q[0]), x: rnd(q[1]), y: rnd(q[2]), z: rnd(q[3]) };
+  } else if (holder.rpy_deg) holder.rpy_deg = rpy.map((v) => rnd(v / DEG, 6));
+  else if (holder.rpy_rad) holder.rpy_rad = rpy.map((v) => rnd(v));
+  else if (holder.rpy) holder.rpy = rpy.map((v) => rnd(v));
+  else if (holder.ypr_deg) holder.ypr_deg = [rpy[2], rpy[1], rpy[0]].map((v) => rnd(v / DEG, 6));
+  else if (holder.rotation_vector || holder.rvec) {
+    if (q[0] < 0) q = q.map((v) => -v);
+    const vn = Math.hypot(q[1], q[2], q[3]);
+    const ang = 2 * Math.atan2(vn, q[0]);
+    const rv = vn > 1e-12 ? [q[1], q[2], q[3]].map((v) => rnd((v / vn) * ang)) : [0, 0, 0];
+    holder[holder.rotation_vector ? 'rotation_vector' : 'rvec'] = rv;
+  } else E.rotation_matrix = R3;
+}
+
+function writeIntrinsics(raw, cam) {
+  const I = raw.intrinsics || raw;
+  const b = cam.baseIntr, n = cam.intrNudge;
+  const fx = rnd(b.fx + n.fx, 6), fy = rnd(b.fy + n.fy, 6), cx = rnd(b.cx + n.cx, 6), cy = rnd(b.cy + n.cy, 6);
+  const kk = ['K', 'k', 'camera_matrix', 'matrix'].find((k) => Array.isArray(I[k]) && I[k].flat().length === 9);
+  if (kk) {
+    const K = I[kk];
+    if (Array.isArray(K[0])) { K[0][0] = fx; K[0][2] = cx; K[1][1] = fy; K[1][2] = cy; }
+    else { K[0] = fx; K[2] = cx; K[4] = fy; K[5] = cy; }
+  } else if (Array.isArray(I.intrinsics)) {
+    I.intrinsics = [fx, fy, cx, cy, ...I.intrinsics.slice(4)];
+  } else {
+    const fKey = ['f', 'focal_length'].find((k) => I[k] != null && I.fx == null);
+    if (fKey && Math.abs(fx - fy) < 1e-9) I[fKey] = fx;
+    else { if (fKey) delete I[fKey]; I.fx = fx; I.fy = fy; }
+    I.cx = cx; I.cy = cy;
+  }
+}
+
+export function calibCameraList(root) {
+  const list = root.cameras ?? root;
+  if (Array.isArray(list)) return list;
+  return Object.values(list).filter((v) => v && typeof v === 'object');
+}
+
+// Returns a copy of the user's calibration with the nudges written back in place,
+// keeping the original representation (matrix / quaternion / rpy / K / fx...).
+export function correctedCalibration(rootText, cams) {
+  const root = JSON.parse(rootText);
+  const list = calibCameraList(root);
+  cams.forEach((cam, i) => {
+    const raw = list[i];
+    if (!raw) return;
+    if (isExtrNudged(cam)) writeExtrinsics(raw, cam);
+    if (isIntrNudged(cam)) writeIntrinsics(raw, cam);
+  });
+  return root;
 }
 
 // ---------- projection ----------

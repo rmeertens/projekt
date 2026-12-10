@@ -1,0 +1,172 @@
+{
+  "world_up": "z",
+  "ground_height": 0,
+  "cameras": [
+    {
+      "name": "front",
+      "image": "front.webp",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          2.45,
+          0,
+          0.72
+        ],
+        "rpy_deg": [
+          0,
+          24,
+          0
+        ]
+      }
+    },
+    {
+      "name": "rear",
+      "image": "rear.webp",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          -2.35,
+          0,
+          0.95
+        ],
+        "rpy_deg": [
+          0,
+          28,
+          180
+        ]
+      }
+    },
+    {
+      "name": "left",
+      "image": "left.webp",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          0.95,
+          1.02,
+          1.05
+        ],
+        "rpy_deg": [
+          0,
+          47,
+          91.5
+        ]
+      }
+    },
+    {
+      "name": "right",
+      "image": "right.webp",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          0.95,
+          -1.02,
+          1.05
+        ],
+        "rpy_deg": [
+          0,
+          48,
+          -90
+        ]
+      }
+    },
+    {
+      "name": "front_narrow",
+      "image": "front_narrow.webp",
+      "width": 960,
+      "height": 540,
+      "intrinsics": {
+        "model": "pinhole",
+        "fx": 720,
+        "fy": 720,
+        "cx": 478.4,
+        "cy": 271.6,
+        "distortion": [
+          -0.115,
+          0.034,
+          0.0004,
+          -0.0003,
+          0
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          1.25,
+          0,
+          1.42
+        ],
+        "rpy_deg": [
+          0,
+          7,
+          0
+        ]
+      }
+    }
+  ]
+}
