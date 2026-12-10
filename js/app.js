@@ -1858,6 +1858,14 @@ $('btn-clearcam').addEventListener('click', () => {
   if (n && confirm(`Delete ${n} line(s) in ${c.cam.name}?`)) { state.lines = state.lines.filter((l) => l.camera !== c.cam.name); onLinesChanged(true); }
 });
 $('btn-help').addEventListener('click', () => $('help').showModal());
+// clicking the dark backdrop around a dialog closes it (only a real click: press and release
+// outside the box, so selecting text inside it and letting go outside does not)
+for (const dlg of document.querySelectorAll('dialog')) {
+  const outside = (e) => { const r = dlg.getBoundingClientRect(); return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom; };
+  let downOutside = false;
+  dlg.addEventListener('pointerdown', (e) => { downOutside = e.target === dlg && outside(e); });
+  dlg.addEventListener('click', (e) => { if (downOutside && e.target === dlg && outside(e)) dlg.close(); downOutside = false; });
+}
 
 // ---------------------------------------------------------------- share & download dialog
 const FORMAT_EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };

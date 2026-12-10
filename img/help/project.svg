@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 190" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">
+  <rect x="0" y="148" width="360" height="42" fill="#232b38"/>
+  <line x1="0" y1="148" x2="360" y2="148" stroke="#46526a" stroke-width="1.5"/>
+  <rect x="196" y="146" width="22" height="4" fill="#e8eaee"/>
+  <!-- rays -->
+  <line x1="85" y1="65" x2="207" y2="148" stroke="#ff5b5b" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <line x1="285" y1="60" x2="207" y2="148" stroke="#4fc3f7" stroke-width="1.6" stroke-dasharray="5 4"/>
+  <!-- image planes with the pixel that sees the ground point -->
+  <line x1="89.9" y1="85.9" x2="105.9" y2="62.9" stroke="#dfe5ee" stroke-width="2"/>
+  <circle cx="98.1" cy="74.1" r="3" fill="#ff5b5b" stroke="#fff" stroke-width="1"/>
+  <line x1="262.6" y1="65.4" x2="279" y2="88.4" stroke="#dfe5ee" stroke-width="2"/>
+  <circle cx="271.5" cy="77.2" r="3" fill="#4fc3f7" stroke="#fff" stroke-width="1"/>
+  <!-- cameras -->
+  <g transform="translate(70,55) rotate(35)"><rect x="-15" y="-9" width="22" height="18" rx="3" fill="#ff5b5b"/><polygon points="7,-5 17,-10 17,10 7,5" fill="#ff5b5b"/></g>
+  <g transform="translate(300,50) rotate(145)"><rect x="-15" y="-9" width="22" height="18" rx="3" fill="#4fc3f7"/><polygon points="7,-5 17,-10 17,10 7,5" fill="#4fc3f7"/></g>
+  <circle cx="207" cy="148" r="4.5" fill="#fff"/>
+  <text x="38" y="24" fill="#dfe5ee" font-weight="600">camera A</text>
+  <text x="38" y="38" fill="#8b96a8">lens model + pose</text>
+  <text x="270" y="20" fill="#dfe5ee" font-weight="600">camera B</text>
+  <text x="86" y="100" fill="#8b96a8" text-anchor="end">pixel (u, v)</text>
+  <text x="207" y="172" fill="#dfe5ee" text-anchor="middle">a point on the ground (x, y, h)</text>
+  <text x="207" y="185" fill="#8b96a8" text-anchor="middle">looked up in every camera that sees it</text>
+</svg>

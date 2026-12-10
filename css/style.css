@@ -234,3 +234,11 @@ p.warn { color: var(--warn); font-size: 12px; }
 #line-pop[hidden] { display: none; }
 #line-pop input { width: 70px; padding: 2px 5px; }
 #line-pop button { padding: 2px 7px; font-size: 12px; }
+
+/* figures in the help dialog */
+dialog#help .figs { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 10px; margin: 8px 0 14px; }
+dialog#help .figs.one { grid-template-columns: minmax(0, 460px); }
+dialog#help figure { margin: 0; background: #0f131a; border: 1px solid var(--line); border-radius: 8px; padding: 8px; }
+dialog#help figure img { display: block; width: 100%; height: auto; border-radius: 4px; }
+dialog#help figcaption { font-size: 11.5px; color: var(--muted); margin-top: 6px; line-height: 1.4; }
+dialog#help ol > li { margin-bottom: 6px; }
