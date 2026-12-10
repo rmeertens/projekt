@@ -30,16 +30,19 @@ def encode_image(path, max_width, quality, fmt, gray):
         data = open(path, "rb").read()
         ext = os.path.splitext(path)[1].lower().lstrip(".")
         mime = {"jpg": "jpeg"}.get(ext, ext)
-        return data, f"image/{mime}", None, 1.0
+        return data, f"image/{mime}", None, (1.0, 1.0)
     im = Image.open(path)
     w0, h0 = im.size
     scale = min(1.0, max_width / w0) if max_width else 1.0
+    w, h = w0, h0
     if scale < 1:
-        im = im.resize((round(w0 * scale), round(h0 * scale)), Image.LANCZOS)
+        w, h = max(1, round(w0 * scale)), max(1, round(h0 * scale))
+        im = im.resize((w, h), Image.LANCZOS)
     im = im.convert("L" if gray else "RGB")
     buf = io.BytesIO()
     im.save(buf, format=fmt.upper(), quality=quality)
-    return buf.getvalue(), f"image/{fmt}", (w0, h0), scale
+    # width and height are rounded separately: x and y scale slightly differently
+    return buf.getvalue(), f"image/{fmt}", (w0, h0), (w / w0, h / h0)
 
 
 def main():
@@ -80,9 +83,9 @@ def main():
         lines = json.load(open(a.lines))
         lines = lines.get("lines", lines) if isinstance(lines, dict) else lines
         for l in lines:
-            s = scales.get(str(l["camera"]), 1.0)
-            l["a"] = [round(v * s, 2) for v in l["a"]]
-            l["b"] = [round(v * s, 2) for v in l["b"]]
+            s = scales.get(str(l["camera"]), (1.0, 1.0))
+            l["a"] = [round(v * k, 2) for v, k in zip(l["a"], s)]
+            l["b"] = [round(v * k, 2) for v, k in zip(l["b"], s)]
         bundle["lines"] = lines
 
     raw = json.dumps(bundle, separators=(",", ":")).encode()

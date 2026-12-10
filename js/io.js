@@ -125,5 +125,6 @@ export async function compressImage(source, { maxWidth, format, quality, gray })
   const blob = await new Promise((res) => c.toBlob(res, format, quality));
   if (!blob) throw new Error(`this browser cannot encode ${format}`);
   // browsers without WebP encoding silently return PNG
-  return { blob, width: w, height: h, scale: w / w0, actualType: blob.type };
+  // width and height are rounded separately, so x and y scale slightly differently
+  return { blob, width: w, height: h, scale: w / w0, scaleY: h / h0, actualType: blob.type };
 }

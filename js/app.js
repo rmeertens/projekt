@@ -1699,12 +1699,12 @@ async function buildBundle(opts) {
   if (opts.images) {
     for (const [i, c] of state.cams.entries()) {
       if (!c.imageKey || !list[i]) continue;
-      let blob, width, height, s = 1;
+      let blob, width, height, s = [1, 1];
       const im = state.images.get(c.imageKey);
       if (opts.original && im.blob) { blob = im.blob; width = im.width; height = im.height; }
       else {
         const { r } = await imageForCamera(c, opts.original ? { maxWidth: 0, format: 'image/png', quality: 1, gray: false } : opts);
-        ({ blob, width, height } = r); s = r.scale;
+        ({ blob, width, height } = r); s = [r.scale, r.scaleY ?? r.scale];
       }
       const ext = FORMAT_EXT[blob.type] || (IMAGE_RE.exec(c.imageKey)?.[1] ?? 'img');
       const name = `${c.cam.name}.${ext}`;
@@ -1722,8 +1722,8 @@ async function buildBundle(opts) {
   if (opts.images) bundle.images = images;
   if (opts.lines && state.lines.length) {
     bundle.lines = state.lines.map((l) => {
-      const s = scale[l.camera] ?? 1;
-      return { ...l, a: l.a.map((v) => Math.round(v * s * 100) / 100), b: l.b.map((v) => Math.round(v * s * 100) / 100) };
+      const s = scale[l.camera] ?? [1, 1];
+      return { ...l, a: l.a.map((v, k) => Math.round(v * s[k] * 100) / 100), b: l.b.map((v, k) => Math.round(v * s[k] * 100) / 100) };
     });
   }
   if (opts.settings) bundle.settings = shareableSettings();
