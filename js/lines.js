@@ -296,8 +296,10 @@ export function edgeCandidates(P, A, B, { corridor = 0.4 } = {}) {
   return out;
 }
 
-// Least-squares edge line near candidate c, clipped to the extent of A-B that has support.
-export function fitCandidate(P, A, B, c, { minCover = 0.4 } = {}) {
+// Least-squares edge line near candidate c. Its extent is that of A-B projected onto the
+// fitted line (keepExtent, the default: snapping fixes position and angle, not length), or
+// only the part of A-B where the edge was detected.
+export function fitCandidate(P, A, B, c, { minCover = 0.4, keepExtent = false } = {}) {
   const len = Math.hypot(B[0] - A[0], B[1] - A[1]);
   const ux = (B[0] - A[0]) / len, uy = (B[1] - A[1]) / len;
   const inRange = (i) => { const t = (P.xs[i] - A[0]) * ux + (P.ys[i] - A[1]) * uy; return t >= -0.2 && t <= len + 0.2; };
@@ -314,9 +316,27 @@ export function fitCandidate(P, A, B, c, { minCover = 0.4 } = {}) {
   const pa = proj(A), pb = proj(B);
   ta = Math.max(ta, Math.min(pa, pb)); tb = Math.min(tb, Math.max(pa, pb));
   if (!(tb - ta >= Math.min(minCover, 0.5 * len))) return null;
+  if (keepExtent) { ta = Math.min(pa, pb); tb = Math.max(pa, pb); }
   let a = [L.cx + ta * L.dx, L.cy + ta * L.dy], b = [L.cx + tb * L.dx, L.cy + tb * L.dy];
   if ((b[0] - a[0]) * ux + (b[1] - a[1]) * uy < 0) [a, b] = [b, a];
   return { a, b, len: tb - ta, n: [-L.dy, L.dx] };
+}
+
+// Snap the rough ground segment A-B to edge candidate `cand` as camera `cam` sees it:
+// fit where the edge was detected, refine that in the image, then stretch it to the full
+// drawn extent and refine again along all of it (the image often shows the edge further
+// out than the detection raster reaches). Returns {a, b, n} or null.
+export function snapToEdge(cam, lum, P, A, B, cand, groundZ = 0) {
+  const part = fitCandidate(P, A, B, cand, { keepExtent: false });
+  if (!part) return null;
+  const r1 = refineInImage(cam, lum, part, groundZ);
+  const dx = r1.b[0] - r1.a[0], dy = r1.b[1] - r1.a[1], L = Math.hypot(dx, dy);
+  const ux = dx / L, uy = dy / L;
+  const pr = (Q) => (Q[0] - r1.a[0]) * ux + (Q[1] - r1.a[1]) * uy;
+  let ta = pr(A), tb = pr(B);
+  const full = { ...r1, a: [r1.a[0] + ux * ta, r1.a[1] + uy * ta], b: [r1.a[0] + ux * tb, r1.a[1] + uy * tb] };
+  const stretched = Math.max(Math.abs(ta), Math.abs(tb - L)) > 0.05;
+  return stretched ? refineInImage(cam, lum, full, groundZ, { searchM: 0.12 }) : full;
 }
 
 // ---------------------------------------------------------------- refinement in the image

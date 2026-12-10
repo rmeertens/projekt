@@ -4,7 +4,7 @@ import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3,
 } from './camera.js';
-import { imageRGBA, luminance, groundRaster, edgePoints, detectSegments, matchSegments, edgeCandidates, fitCandidate, refineInImage } from './lines.js';
+import { imageRGBA, luminance, groundRaster, edgePoints, detectSegments, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial } from './ground.js';
@@ -1183,7 +1183,8 @@ imgCanvas.addEventListener('pointerdown', (e) => {
     drag = { kind: 'move', line: hit.line, sx: x, sy: y, moved: false, a0: rawToView(c, v, hit.line.a), b0: rawToView(c, v, hit.line.b) };
     return;
   }
-  drag = { kind: 'draw', a: toImg(x, y), b: null, sx: x, sy: y, hit };
+  const vw = viewCam(c);
+  drag = { kind: 'draw', a: toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? vw.height : vw.width))), b: null, sx: x, sy: y, hit };
 });
 imgCanvas.addEventListener('pointermove', (e) => {
   const [x, y] = evPos(e);
@@ -1281,9 +1282,10 @@ function snapLineInImage(c, line) {
   const top = Math.max(0, ...cands.map((x) => x.score));
   cands = cands.filter((x) => x.score >= 0.3 * top).sort((p, q) => Math.abs(p.off) - Math.abs(q.off));
   for (const cand of cands) {
-    const f = fitCandidate(P, A, B, cand);
-    if (!f) continue;
-    const r = refineInImage(c.cam, luminance(state.images.get(c.imageKey).source), f, g);
+    const r0 = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), P, A, B, cand, g);
+    const vp = r0 && visiblePart(c, r0.a, r0.b, { range: false, minLen: 0.05 });
+    if (!vp) continue;
+    const r = { a: vp[0], b: vp[1] };
     const a = worldToPixel(c.cam, [r.a[0], r.a[1], g]), b = worldToPixel(c.cam, [r.b[0], r.b[1], g]);
     if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) { line.a = a; line.b = b; roundLine(line); return true; }
   }
@@ -1598,19 +1600,20 @@ for (const k of ['2d', '3d']) {
 }
 
 // part of the ground segment A-B that camera c sees (longest visible run), or null
-function visiblePart(c, A, B) {
-  const cam = c.cam, N = 120, g = state.settings.groundZ;
+// (range: also within the bird's-eye view range; minLen: shortest useful piece, m)
+function visiblePart(c, A, B, { range = true, minLen = 1.0 } = {}) {
+  const cam = c.cam, N = 200, g = state.settings.groundZ;
   let best = null, cur = null;
   for (let i = 0; i <= N; i++) {
     const t = i / N;
     const P = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, g];
     const px = worldToPixel(cam, P);
-    const ok = px && inImage(cam, px, -2) && Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) <= state.settings.maxRange;
+    const ok = px && inImage(cam, px, -2) && (!range || Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) <= state.settings.maxRange);
     if (ok) { if (!cur) cur = { t0: t }; cur.t1 = t; if (!best || cur.t1 - cur.t0 > best.t1 - best.t0) best = { ...cur }; } else cur = null;
   }
   if (!best) return null;
   const L = Math.hypot(B[0] - A[0], B[1] - A[1]) * (best.t1 - best.t0);
-  if (L < 1.0) return null; // shorter pieces give unreliable angles
+  if (L < minLen) return null; // shorter pieces give unreliable angles
   const at = (t) => [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t];
   return [at(best.t0), at(best.t1)];
 }
@@ -1646,11 +1649,10 @@ function linesFromGround(A, B) {
     if (snap) {
       seg = null;
       for (const cand of cands.filter((x) => x.pol === pol)) {
-        const f = fitCandidate(detection(c), part[0], part[1], cand);
-        if (!f) continue;
-        const r = refineInImage(c.cam, luminance(state.images.get(c.imageKey).source), f, g);
-        seg = [r.a, r.b];
-        break;
+        const r = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), detection(c), part[0], part[1], cand, g);
+        // the snapped ends can shift just out of view: keep the part this camera sees
+        seg = r && visiblePart(c, r.a, r.b);
+        if (seg) break;
       }
       if (!seg) { noPaint.push(c.cam.name); continue; }
     }
