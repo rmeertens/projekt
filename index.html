@@ -16,6 +16,7 @@
   <div class="brand"><span class="logo">◭</span> Projekt <span class="sub">camera → ground plane alignment check</span></div>
   <div class="actions">
     <span id="status"></span>
+    <a class="btn" href="examples/projekt-starter-kit.zip" download title="Example images + calibration to edit and replace with your own">⬇ Starter kit</a>
     <button id="btn-demo">Load demo</button>
     <button id="btn-share" class="primary">Share / download</button>
     <button id="btn-help">How it works</button>
@@ -36,6 +37,7 @@
         <input id="url-input" type="url" placeholder="…or load from a URL (JSON, bundle or .zip)">
         <button id="btn-url">Load</button>
       </div>
+      <p class="kit-hint">New here? Get the <a href="examples/projekt-starter-kit.zip" download>starter kit</a>: example images, a calibration file and a README. Drop the zip on this page to see it, then replace the images and calibration with your own.</p>
       <div id="unmatched"></div>
     </section>
 
@@ -150,10 +152,12 @@
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
 
+  <h3>Starter kit</h3>
+  <p><a href="examples/projekt-starter-kit.zip" download>Download the starter kit</a>: a zip containing a <code>README.md</code>, <code>calibration.json</code>, one image per camera in <code>images/</code>, <code>lines.json</code>, <code>reference/all_formats.json</code> (one camera written in every supported convention) and <code>tools/make_link.py</code>. Drop the zip or the unzipped folder on this page, then swap in your own images and calibration.</p>
   <h3>Three ways to get data in</h3>
   <ol>
     <li><b>Upload</b>: drop images + calibration JSON, a whole folder, a <code>.zip</code> of both, or a single bundle JSON (see below). Nothing leaves your browser.</li>
-    <li><b>From a URL</b>: <code>?config=&lt;url&gt;</code> fetches a calibration JSON (relative <code>image</code> paths are fetched relative to it), a bundle JSON or a <code>.zip</code>. Optional: <code>&amp;image=&lt;url&gt;</code> (repeatable), <code>&amp;lines=&lt;url&gt;</code>, and view settings <code>&amp;blend=average|tinted|checker|nearest|difference&amp;range=15&amp;layout=2d|3d|split&amp;up=x|y&amp;ground=0&amp;a=&lt;cam&gt;&amp;b=&lt;cam&gt;</code>. The server must send CORS headers. Example: <a href="?config=examples/demo-rig/calibration.json&amp;lines=lines.json">?config=examples/demo-rig/calibration.json&amp;lines=lines.json</a>.</li>
+    <li><b>From a URL</b>: <code>?config=&lt;url&gt;</code> fetches a calibration JSON (relative <code>image</code> paths are fetched relative to it), a bundle JSON or a <code>.zip</code>. Optional: <code>&amp;image=&lt;url&gt;</code> (repeatable), <code>&amp;lines=&lt;url&gt;</code>, and view settings <code>&amp;blend=average|tinted|checker|nearest|difference&amp;range=15&amp;layout=2d|3d|split&amp;up=x|y&amp;ground=0&amp;a=&lt;cam&gt;&amp;b=&lt;cam&gt;</code>. The server must send CORS headers. Example: <a href="?config=examples/starter-kit/calibration.json&amp;lines=lines.json">?config=examples/starter-kit/calibration.json&amp;lines=lines.json</a>.</li>
     <li><b>Inside the link</b>: <code>#b=&lt;data&gt;</code> where data is <code>base64url( deflate-raw( UTF-8 bundle JSON ) )</code>. Build one with <i>Share / download</i>, or with <code>tools/make_link.py</code> from the repository.</li>
   </ol>
   <h3>Limits of links with embedded data</h3>
@@ -209,6 +213,7 @@
     <button id="sh-dl-calib" class="primary">Calibration (.json)</button>
     <button id="sh-dl-bundle">Bundle: calibration + full-res images + lines (.json)</button>
     <button id="sh-dl-lines">Lines (.json)</button>
+    <a class="btn" href="examples/projekt-starter-kit.zip" download>Starter kit (.zip)</a>
   </div>
   <p class="note">The calibration keeps your own format (matrix, quaternion, roll/pitch/yaw, K…) with your adjustments written in. A bundle can be dropped back onto the page, or hosted and opened with <code>?config=</code>.</p>
 

@@ -283,7 +283,7 @@ export function exportExtrinsics(cam) {
 }
 
 // ---------- writing a corrected calibration in the user's own format ----------
-function quatFromR(R) {
+export function quatFromR(R) {
   const [m00, m01, m02, m10, m11, m12, m20, m21, m22] = R;
   const tr = m00 + m11 + m22;
   let w, x, y, z;

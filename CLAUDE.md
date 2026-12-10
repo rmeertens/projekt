@@ -13,7 +13,8 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 - `js/io.js`: zip reader, folder drop, base64url + deflate-raw bundle encoding, image recompression.
 - `js/app.js`: UI, three.js scene, annotator, share dialog, URL loading (`?config=`, `#b=`, `?demo`).
 - `js/demo.js`: synthetic surround-view rig (left camera deliberately off by 1.5° yaw / 1° pitch).
-- `examples/demo-rig/`: same rig as files, for `?config=examples/demo-rig/calibration.json&lines=lines.json`.
+- `examples/starter-kit/`: the downloadable starter kit (same rig as the demo, as files + README). Also used by `?config=examples/starter-kit/calibration.json&lines=lines.json`.
+- `examples/projekt-starter-kit.zip`: built from the folder above. **After changing the kit, `tools/make_link.py` or the calibration format, rebuild it**: `node tools/build_format_reference.mjs && python3 tools/build_starter_kit.py`, and commit the zip.
 - `tools/make_link.py`: offline builder for `#b=` links.
 - `vendor/`: three.js r187 + OrbitControls, loaded via an import map. Don't add a build step.
 

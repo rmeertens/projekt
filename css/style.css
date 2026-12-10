@@ -169,7 +169,10 @@ dialog#help .close { position: absolute; right: 12px; top: 10px; font-size: 16px
 #status { font-size: 12px; color: var(--muted); max-width: 520px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; align-self: center; }
 #status.ok { color: var(--ok); }
 #status.err { color: var(--warn); white-space: normal; max-height: 40px; overflow: auto; }
-.drop a { color: var(--accent); }
+.drop a, .kit-hint a { color: var(--accent); }
+.kit-hint { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+a.btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; color: inherit; text-decoration: none; display: inline-block; }
+a.btn:hover { border-color: #3d475b; background: #232938; }
 .url-row { display: flex; gap: 6px; margin-top: 8px; }
 .url-row input { flex: 1; background: #0f131a; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; min-width: 0; }
 .nudge-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: #13283a; border: 1px solid #1f5d82; border-radius: 7px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }

@@ -598,6 +598,18 @@ async function loadObject(obj, { baseUrl = null } = {}) {
   return errors;
 }
 
+// recognise files without a (known) extension by their first bytes
+async function sniffType(blob) {
+  const h = new Uint8Array(await blob.slice(0, 12).arrayBuffer());
+  const str = String.fromCharCode(...h);
+  if (str.startsWith('PK\x03\x04')) return 'application/zip';
+  if (h[0] === 0x89 && str.slice(1, 4) === 'PNG') return 'image/png';
+  if (h[0] === 0xff && h[1] === 0xd8) return 'image/jpeg';
+  if (str.startsWith('RIFF') && str.slice(8, 12) === 'WEBP') return 'image/webp';
+  if (/^\s*[{[]/.test(str)) return 'application/json';
+  return '';
+}
+
 async function loadItems(items) {
   const queue = [...items];
   const jsons = [];
@@ -605,19 +617,30 @@ async function loadItems(items) {
   status('Loading…');
   while (queue.length) {
     const it = queue.shift();
-    const type = it.blob.type || mimeOf(it.name);
+    const type = it.blob.type || mimeOf(it.name) || await sniffType(it.blob);
     try {
       if (/\.zip$/i.test(it.name) || type === 'application/zip' || type === 'application/x-zip-compressed') queue.push(...await readZip(await it.blob.arrayBuffer()));
       else if (/\.json$/i.test(it.name) || type === 'application/json') jsons.push(it);
       else if (type.startsWith('image/') || IMAGE_RE.test(it.name)) await addImage(it.name, it.blob);
     } catch (e) { errors.push(`${it.name}: ${e.message}`); }
   }
-  let loaded = false;
+  // parse JSONs; when several calibrations come in (e.g. a whole starter-kit folder),
+  // use calibration.json or the shallowest one and skip the rest
+  const parsed = [];
   for (const it of jsons) {
-    try { errors.push(...await loadObject(JSON.parse(await it.blob.text()))); loaded = true; } catch (e) { errors.push(`${it.name}: ${e.message}`); }
+    try { parsed.push({ it, obj: JSON.parse(await it.blob.text()) }); } catch (e) { errors.push(`${it.name}: ${e.message}`); }
+  }
+  const depth = (n) => n.split('/').length;
+  const calibs = parsed.filter((x) => splitBundle(x.obj).calibration)
+    .sort((a, b) => (baseName(a.it.name) === 'calibration.json' ? 0 : 1) - (baseName(b.it.name) === 'calibration.json' ? 0 : 1) || depth(a.it.name) - depth(b.it.name));
+  const skipped = new Set(calibs.slice(1).map((x) => x.it));
+  const notes = [...skipped].map((it) => `skipped ${it.name} (using ${calibs[0].it.name} as the calibration)`);
+  let loaded = false;
+  for (const { it, obj } of [...parsed.filter((x) => !splitBundle(x.obj).calibration), ...calibs.slice(0, 1)]) {
+    try { errors.push(...await loadObject(obj)); loaded = true; } catch (e) { errors.push(`${it.name}: ${e.message}`); }
   }
   if (!loaded) { bindImages(); updateAll({ refit: false }); }
-  status(errors.length ? '⚠ ' + errors.join(' · ') : `Loaded ${items.length} item(s)`, errors.length ? 'err' : 'ok');
+  status(errors.length ? '⚠ ' + [...errors, ...notes].join(' · ') : `Loaded ${items.length} item(s)` + (notes.length ? ' · ' + notes.join(' · ') : ''), errors.length ? 'err' : 'ok');
 }
 
 async function loadFromUrl(url, extra = {}) {

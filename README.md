@@ -11,11 +11,15 @@ Live at **https://projekt.meertens.dev** (static site, everything runs in the br
 - **Line alignment check**: mark the same painted line (same label) in two or more images; the tool reports angle and offset between their ground projections, with pass/fail thresholds.
 - **Adjust** each camera's yaw/pitch/roll/xyz and fx/fy/cx/cy with sliders, then **download the calibration** with the changes written back in your own format (matrix stays a matrix, quaternion a quaternion, rpy stays rpy, K stays K).
 
+## Starter kit
+
+[Download `projekt-starter-kit.zip`](https://projekt.meertens.dev/examples/projekt-starter-kit.zip): example images, `calibration.json`, `lines.json`, a README explaining every field, `reference/all_formats.json` (one camera written in every supported convention) and `tools/make_link.py`. Drop the zip or the unzipped folder onto the page, then replace the images and calibration with your own. The source is in [`examples/starter-kit/`](examples/starter-kit/).
+
 ## Three ways to load data
 
 1. **Upload**: drop images + calibration JSON, a folder, a `.zip`, or a bundle JSON. Nothing is uploaded anywhere.
 2. **From a URL**: `https://projekt.meertens.dev/?config=<url>` fetches a calibration JSON (relative `image` paths are fetched next to it), a bundle JSON or a `.zip`. Extras: `&lines=<url>`, `&image=<url>` (repeatable), `&blend=`, `&range=`, `&layout=2d|3d|split`, `&up=x|y`, `&ground=`, `&a=<cam>&b=<cam>`. The host must allow CORS (raw.githubusercontent.com does).
-   Example: [`?config=examples/demo-rig/calibration.json&lines=lines.json`](https://projekt.meertens.dev/?config=examples/demo-rig/calibration.json&lines=lines.json)
+   Example: [`?config=examples/starter-kit/calibration.json&lines=lines.json`](https://projekt.meertens.dev/?config=examples/starter-kit/calibration.json&lines=lines.json)
 3. **Inside the link**: `#b=<base64url(deflate-raw(bundle JSON))>`. Build it in the app (*Share / download*) or with `tools/make_link.py calibration.json images... --max-width 480`.
 
 ### Limits for links with embedded data
@@ -36,7 +40,7 @@ Live at **https://projekt.meertens.dev** (static site, everything runs in the br
 }
 ```
 
-The calibration format is documented under "How it works" in the app; `examples/demo-rig/calibration.json` is a complete example.
+The calibration format is documented under "How it works" in the app; `examples/starter-kit/calibration.json` is a complete example.
 
 ## Development
 

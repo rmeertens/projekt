@@ -4,7 +4,7 @@
   "cameras": [
     {
       "name": "front",
-      "image": "front.webp",
+      "image": "images/front.jpg",
       "width": 960,
       "height": 640,
       "intrinsics": {
@@ -37,7 +37,7 @@
     },
     {
       "name": "rear",
-      "image": "rear.webp",
+      "image": "images/rear.jpg",
       "width": 960,
       "height": 640,
       "intrinsics": {
@@ -70,7 +70,7 @@
     },
     {
       "name": "left",
-      "image": "left.webp",
+      "image": "images/left.jpg",
       "width": 960,
       "height": 640,
       "intrinsics": {
@@ -103,7 +103,7 @@
     },
     {
       "name": "right",
-      "image": "right.webp",
+      "image": "images/right.jpg",
       "width": 960,
       "height": 640,
       "intrinsics": {
@@ -136,7 +136,7 @@
     },
     {
       "name": "front_narrow",
-      "image": "front_narrow.webp",
+      "image": "images/front_narrow.jpg",
       "width": 960,
       "height": 540,
       "intrinsics": {
