@@ -1066,7 +1066,7 @@ function drawImageInner() {
     if (!seg) continue;
     const pts = sampleGroundInto(v, seg[0], seg[1], 48);
     if (!pts.some(Boolean)) continue;
-    const sel = state.selectedLabel === l.label;
+    const sel = state.selectedLabel === l.label || state.hoverLine === l;
     ctx.setLineDash([7, 5]);
     ctx.strokeStyle = '#000b'; ctx.lineWidth = sel ? 4.5 : 3.5;
     polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
@@ -1152,6 +1152,24 @@ function hitTest(x, y) {
       if (d < 7 && (!best || d < best.d)) best = { kind: 'line', line: l, d };
     }
   }
+  if (best) return best;
+  // other cameras' lines, drawn dashed (labels this camera does not have yet): clicking
+  // one pairs the selected line with it, or picks its label for the next drag
+  const own = new Set(linesOfActive().map((l) => l.label));
+  for (const l of shownLines()) {
+    if (l.camera === c.cam.name || own.has(l.label)) continue;
+    const seg = groundSeg(l);
+    if (!seg) continue;
+    const pts = sampleGroundInto(v, seg[0], seg[1], 48).map((q) => q && inImage(v, q, 0) ? toScr(q) : null);
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [p, q] = [pts[i], pts[i + 1]];
+      if (!p || !q) continue;
+      const dx = q[0] - p[0], dy = q[1] - p[1];
+      const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / (dx * dx + dy * dy || 1)));
+      const d = Math.hypot(p[0] + dx * t - x, p[1] + dy * t - y);
+      if (d < 7 && (!best || d < best.d)) best = { kind: 'ghost', line: l, d };
+    }
+  }
   return best;
 }
 
@@ -1179,7 +1197,7 @@ imgCanvas.addEventListener('pointerdown', (e) => {
   // and Alt-drag moves a line; a click without dragging selects the line under it.
   const hit = hitTest(x, y);
   if (hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey) { drag = { kind: 'end', line: hit.line, end: hit.end }; return; }
-  if (hit && e.altKey) {
+  if (hit && hit.kind !== 'ghost' && e.altKey) {
     const v = viewCam(c);
     drag = { kind: 'move', line: hit.line, sx: x, sy: y, moved: false, a0: rawToView(c, v, hit.line.a), b0: rawToView(c, v, hit.line.b) };
     return;
@@ -1192,7 +1210,7 @@ imgCanvas.addEventListener('pointermove', (e) => {
   if (!drag) {
     const hit = hitTest(x, y);
     const handle = hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey;
-    imgCanvas.style.cursor = handle ? 'grab' : hit && e.altKey ? 'move' : hit ? 'pointer' : 'crosshair';
+    imgCanvas.style.cursor = handle ? 'grab' : hit?.kind === 'ghost' ? (state.selectedLine ? 'copy' : 'pointer') : hit && e.altKey ? 'move' : hit ? 'pointer' : 'crosshair';
     if ((hit?.line || null) !== state.hoverLine) { state.hoverLine = hit?.line || null; drawImage(); }
     return;
   }
@@ -1247,7 +1265,15 @@ imgCanvas.addEventListener('pointerup', () => {
         onLinesChanged(true);
       }
     } else {
-      selectLine(d.hit?.line || null); // a click: select the line under the cursor (or none)
+      if (d.hit?.kind === 'ghost') {
+        const label = d.hit.line.label;
+        if (state.selectedLine) pairLine(state.selectedLine, label); // pair the selected line with it
+        else { // use its label for the next line drawn in this camera
+          $('line-label').value = label; state.selectedLabel = label;
+          status(`Next line: ${label}. Drag along the paint to mark it in ${activeEntry().cam.name}.`, 'ok');
+          updateResults(); requestRender();
+        }
+      } else selectLine(d.hit?.line || null); // a click: select the line under the cursor (or none)
     }
   } else if (d.kind === 'move') {
     if (!d.moved) selectLine(d.line);
@@ -1327,12 +1353,20 @@ function placeLinePop() {
   if (!lv) { pop.hidden = true; return; }
   // outside the line's bounding box (below, else above, else to the side), so it never
   // covers the line or the area right next to it
+  // ...and outside the dashed lines it could be paired with, so they stay clickable
+  const v = viewCam(c), cands = pairCandidates(l).slice(0, 3);
   const pts = lv.pts.filter(Boolean).map(toScr);
+  for (const o of state.lines) {
+    if (o.camera === l.camera || !cands.some((x) => x.label === o.label) || !camByName(o.camera)?.visible) continue;
+    const seg = groundSeg(o);
+    if (seg) for (const q of sampleGroundInto(v, seg[0], seg[1], 16)) if (q && inImage(v, q, 0)) pts.push(toScr(q));
+  }
   const x0 = Math.min(...pts.map((q) => q[0])), x1 = Math.max(...pts.map((q) => q[0]));
   const y0 = Math.min(...pts.map((q) => q[1])), y1 = Math.max(...pts.map((q) => q[1]));
   const W = imgCanvas.clientWidth, H = imgCanvas.clientHeight;
   pop.hidden = false;
   if (document.activeElement !== $('lp-label')) $('lp-label').value = l.label;
+  updatePairRow(l, cands);
   const pw = pop.offsetWidth, ph = pop.offsetHeight, gap = 14;
   const cx = Math.max(4, Math.min(W - pw - 4, (x0 + x1) / 2 - pw / 2));
   let left = cx, top;
@@ -1344,6 +1378,34 @@ function placeLinePop() {
   }
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
+}
+// second row of the popup: who this line is paired with, closest unpaired lines of other
+// cameras to pair it with, and unpair (rebuilt only when something changed)
+let pairRowKey = '';
+function updatePairRow(l, cands) {
+  const mates = state.lines.filter((x) => x !== l && x.label === l.label).map((x) => x.camera);
+  const key = JSON.stringify([l.camera, l.label, l.a, l.b, mates, cands.map((x) => [x.label, x.d.toFixed(2)])]);
+  if (key === pairRowKey) return;
+  pairRowKey = key;
+  const row = $('lp-pair');
+  row.innerHTML = '';
+  const txt = (t) => { const e = document.createElement('span'); e.textContent = t; row.appendChild(e); };
+  txt(mates.length ? `paired with ${mates.join(', ')}` : 'not paired');
+  if (cands.length) txt(mates.length ? '· pair instead:' : '· pair with:');
+  for (const cnd of cands) {
+    const b = document.createElement('button');
+    b.textContent = `${cnd.label} · ${cnd.d < 1 ? Math.round(cnd.d * 100) + ' cm' : cnd.d.toFixed(1) + ' m'}`;
+    b.title = `Give this line the label ${cnd.label} (${cnd.cams.join(', ')})`;
+    b.addEventListener('click', () => pairLine(state.selectedLine, cnd.label));
+    row.appendChild(b);
+  }
+  if (mates.length) {
+    const b = document.createElement('button');
+    b.textContent = 'Unpair'; b.title = 'Give this line a new label of its own';
+    b.addEventListener('click', () => unpairLine(state.selectedLine));
+    row.appendChild(b);
+  }
+  if (!cands.length && !mates.length) txt('· click a dashed line of another camera to pair');
 }
 $('lp-label').addEventListener('keydown', (e) => { if (e.key === 'Enter') { renameSelectedLine(e.target.value); e.target.blur(); } if (e.key === 'Escape') { e.target.value = state.selectedLine?.label || ''; e.target.blur(); } });
 $('lp-label').addEventListener('change', (e) => renameSelectedLine(e.target.value));
@@ -1392,39 +1454,64 @@ window.addEventListener('keydown', (e) => {
 // next drag may still take a matching label from another camera instead)
 function suggestLabel() { state.autoLabel = nextLabel(); $('line-label').value = state.autoLabel; }
 
-// label of a line in another camera (not yet marked in camera c) that lies on the same
-// stretch of ground as `line`: nearly parallel, overlapping, within the match tolerance
-function labelNear(c, line) {
+// Labels of other cameras' lines that could be the same paint as `line`: lines in other
+// cameras whose label this camera does not have yet, nearly parallel on the ground and
+// overlapping it; closest first ({label, d: mean distance in m, cams})
+function pairCandidates(line, { maxAng = 15, maxDist = 3 } = {}) {
   const G = groundSeg(line);
-  if (!G) return null;
+  if (!G) return [];
   const [A, B] = G, len = Math.hypot(B[0] - A[0], B[1] - A[1]);
-  if (len < 0.05) return null;
+  if (len < 0.05) return [];
   const u = [(B[0] - A[0]) / len, (B[1] - A[1]) / len];
-  const here = new Set(state.lines.filter((l) => l.camera === c.cam.name).map((l) => l.label));
+  const here = new Set(state.lines.filter((l) => l.camera === line.camera).map((l) => l.label));
   const along = (P) => (P[0] - A[0]) * u[0] + (P[1] - A[1]) * u[1];
-  const across = (P) => Math.abs((P[0] - A[0]) * u[1] - (P[1] - A[1]) * u[0]);
-  let best = null;
+  const best = new Map();
   for (const l of shownLines()) {
-    if (l.camera === c.cam.name || here.has(l.label)) continue;
+    if (l.camera === line.camera || here.has(l.label)) continue;
     const S = groundSeg(l);
     if (!S) continue;
-    const sl = Math.hypot(S[1][0] - S[0][0], S[1][1] - S[0][1]);
+    const sx = S[1][0] - S[0][0], sy = S[1][1] - S[0][1], sl = Math.hypot(sx, sy);
     if (sl < 0.05) continue;
-    const cos = Math.abs(((S[1][0] - S[0][0]) * u[0] + (S[1][1] - S[0][1]) * u[1]) / sl);
-    if (cos < Math.cos(10 * Math.PI / 180)) continue;
+    if (Math.abs((sx * u[0] + sy * u[1]) / sl) < Math.cos(maxAng * Math.PI / 180)) continue;
     const t0 = Math.min(along(S[0]), along(S[1])), t1 = Math.max(along(S[0]), along(S[1]));
     const o0 = Math.max(0, t0), o1 = Math.min(len, t1);
     if (o1 - o0 < 0.3 * Math.min(len, sl)) continue; // must overlap
-    // distance between the two lines over their common part
-    const P = (t) => [A[0] + u[0] * t, A[1] + u[1] * t];
-    const dist = (t) => {
-      const Q = P(t), sx = S[1][0] - S[0][0], sy = S[1][1] - S[0][1];
-      return Math.abs((Q[0] - S[0][0]) * sy - (Q[1] - S[0][1]) * sx) / sl;
-    };
+    // mean distance between the two lines over their common part
+    const dist = (t) => Math.abs((A[0] + u[0] * t - S[0][0]) * sy - (A[1] + u[1] * t - S[0][1]) * sx) / sl;
     const d = (dist(o0) + dist(o1)) / 2;
-    if (d <= state.settings.matchTol && (!best || d < best.d)) best = { label: l.label, d };
+    if (d > maxDist) continue;
+    const b = best.get(l.label);
+    if (!b) best.set(l.label, { label: l.label, d, cams: [l.camera] });
+    else { b.d = Math.min(b.d, d); b.cams.push(l.camera); }
   }
-  return best?.label || null;
+  return [...best.values()].sort((p, q) => p.d - q.d);
+}
+// label for a freshly drawn line: another camera's line on the same stretch of paint
+function labelNear(c, line) {
+  const m = pairCandidates(line, { maxAng: 10, maxDist: state.settings.matchTol })[0];
+  return m ? m.label : null;
+}
+
+// give `line` the label `label` (pair it with the other cameras' lines of that label).
+// If its camera already has a line with that label, the two lines swap labels.
+function pairLine(line, label) {
+  if (!line || !label || line.label === label) return;
+  const old = line.label;
+  const clash = state.lines.find((l) => l !== line && l.camera === line.camera && l.label === label);
+  if (clash) clash.label = old;
+  line.label = label;
+  state.selectedLabel = label;
+  const others = state.lines.filter((l) => l.label === label && l !== line).map((l) => l.camera);
+  status(`${line.camera} ${old} → ${label}: paired with ${others.join(', ') || 'no other camera'}${clash ? ` (its old ${label} in ${line.camera} is now ${old})` : ''}.`, 'ok');
+  onLinesChanged(true);
+}
+// take `line` out of its pair: a new label of its own
+function unpairLine(line) {
+  if (!line) return;
+  const old = line.label, label = nextLabel();
+  line.label = label; state.selectedLabel = label;
+  status(`${line.camera} ${old} → ${label}: no longer paired.`, 'ok');
+  onLinesChanged(true);
 }
 
 function nextLabel() {
@@ -1649,6 +1736,15 @@ for (const k of ['2d', '3d']) {
     if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 4) return;
     const l = lineNearScreen(k, e.clientX, e.clientY);
     if (!l) return;
+    // Shift-click: pair the clicked line with the selected one (it takes its label)
+    const sel = state.selectedLine;
+    if (e.shiftKey && sel && sel !== l) {
+      if (l.camera === sel.camera) status(`Both lines are in ${l.camera}; pair lines of different cameras.`, 'warn');
+      else if (l.label === sel.label) status(`Already paired (${l.label}).`, 'ok');
+      else pairLine(l, sel.label);
+      selectLine(sel);
+      return;
+    }
     const idx = state.cams.findIndex((c) => c.cam.name === l.camera);
     if (idx >= 0 && idx !== state.activeCam) selectCam(idx);
     selectLine(l);
