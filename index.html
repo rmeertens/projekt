@@ -60,6 +60,11 @@
         <button id="btn-bake" title="Write the adjustments into the JSON editor above">Write to JSON</button>
         <button id="btn-reset-all">Reset all</button>
       </div>
+      <div id="cam-all-row" class="cam-all" hidden>
+        <label title="Show or hide all cameras"><input id="cam-all" type="checkbox" checked> all cameras</label>
+        <span id="cam-all-count" class="hint"></span>
+        <span class="hint">· Alt-click a box to show only that one</span>
+      </div>
       <div id="cam-list" class="cam-list"><p class="empty">No cameras yet.</p></div>
     </section>
 
@@ -119,10 +124,10 @@
         <div class="annot-bar">
           <div id="cam-tabs" class="tabs"></div>
           <div class="view-tools">
-            <select id="img-mode" title="Show the camera image as recorded, or rectified (distortion removed, straight lines stay straight)">
-              <option value="raw">raw image</option>
-              <option value="rect">rectified</option>
-            </select>
+            <div id="img-mode" class="seg" title="Show the camera image as recorded, or rectified (distortion removed, straight lines stay straight). Shortcut: R">
+              <button data-mode="raw" class="on">Raw</button><button data-mode="rect">Rectified</button>
+            </div>
+            <label class="snap" title="Snap lines you draw to the nearest light/dark edge (e.g. one side of a painted line)"><input id="img-snap" type="checkbox" checked> snap to edge</label>
             <label id="rect-fov-wrap" hidden title="Field of view of the rectified view (fisheye cameras)">FOV <input id="rect-fov" type="number" value="120" min="20" max="170" step="5">°</label>
           </div>
           <div class="label-tools">
@@ -133,7 +138,12 @@
         </div>
         <div id="img-wrap">
           <canvas id="img-canvas"></canvas>
-          <div id="img-hint">Drag on a painted ground line to mark it · drag endpoints to adjust · Del removes the selected line · wheel zooms · right-drag pans. Mark the <b>same label</b> in two or more cameras to compare them.</div>
+          <div id="line-pop" hidden>
+            <input id="lp-label" size="7" title="Label of this line (Enter to rename)">
+            <button id="lp-snap" title="Snap this line to the nearest light/dark edge">⌖ Snap</button>
+            <button id="lp-del" title="Delete this line (Del)">🗑</button>
+          </div>
+          <div id="img-hint">Drag along a painted ground line to mark it · click a line to select it, drag it to move, drag its ends to adjust (Alt-drag always draws a new line) · arrows nudge, Del deletes, Esc deselects · wheel zooms, right-drag pans, double-click fits · R: raw / rectified. Mark the <b>same label</b> in two or more cameras to compare them.</div>
         </div>
       </div>
       <div id="results">
@@ -178,7 +188,9 @@
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
     <li><b>Look</b> at the 2D bird's-eye view and the 3D view. <i>Tinted</i> or <i>Difference A vs B</i> blending makes ghosting obvious: doubled lines mean misalignment.</li>
     <li><b>Measure</b>: in the image panel, drag along a ground line and give it a label. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.</li>
-    <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds straight light/dark edges (each side of a painted line is its own edge) in each camera's own ground projection, refines them to sub-pixel accuracy in the original image, and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the nearest edge as each camera sees it (the same side of the paint in every camera). Toggle <i>raw image / rectified</i> above the image to mark lines in an undistorted view.</li>
+    <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds straight light/dark edges (each side of a painted line is its own edge) in each camera's own ground projection, refines them to sub-pixel accuracy in the original image, and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the nearest edge as each camera sees it (the same side of the paint in every camera). Switch <i>Raw / Rectified</i> (or press <kbd>R</kbd>) to mark lines in an undistorted view.</li>
+    <li><b>Edit lines</b>: lines you draw in the image snap to the nearest light/dark edge (<i>snap to edge</i>). Click a line to select it, in the image or in the 2D/3D view, or click its row in the table; a small bar lets you rename it, snap it, or delete it. Drag a line to move it, drag its ends to adjust, arrow keys nudge it (Shift: ×10), <kbd>Del</kbd> deletes, <kbd>Esc</kbd> deselects, Alt-drag always starts a new line.</li>
+    <li><b>Show / hide cameras</b> with the boxes in the camera list (<i>all cameras</i> toggles every one; Alt-click shows only that camera). Lines of hidden cameras are kept but not drawn, compared, or used for auto-calibration.</li>
     <li><b>Auto-calibrate</b>: lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
