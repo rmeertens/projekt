@@ -1135,7 +1135,8 @@ function hitTest(x, y) {
     for (const [end, p] of [['a', lv.A], ['b', lv.B]]) {
       // generous grab zone on the selected line, tight on the others (so new lines can
       // be started right next to them)
-      const s = toScr(p), d = Math.hypot(s[0] - x, s[1] - y), tol = l === state.selectedLine ? 9 : 6;
+      if (l !== state.selectedLine) continue; // only the selected line has handles
+      const s = toScr(p), d = Math.hypot(s[0] - x, s[1] - y), tol = 9;
       if (d < tol && (!best || d < best.d - (l === state.selectedLine ? 4 : 0))) best = { kind: 'end', line: l, end, d };
     }
   }
@@ -1147,7 +1148,7 @@ function hitTest(x, y) {
       const dx = q[0] - p[0], dy = q[1] - p[1];
       const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / (dx * dx + dy * dy || 1)));
       const d = Math.hypot(p[0] + dx * t - x, p[1] + dy * t - y);
-      if (d < (l === state.selectedLine ? 6 : 4) && (!best || d < best.d)) best = { kind: 'line', line: l, d };
+      if (d < 7 && (!best || d < best.d)) best = { kind: 'line', line: l, d };
     }
   }
   return best;
@@ -1173,20 +1174,23 @@ imgCanvas.addEventListener('pointerdown', (e) => {
     drag = { kind: 'pan', x, y, ox: iview.ox, oy: iview.oy };
     return;
   }
-  const hit = e.altKey ? null : hitTest(x, y); // Alt: always draw a new line
-  if (hit?.kind === 'end') { drag = { kind: 'end', line: hit.line, end: hit.end }; selectLine(hit.line); return; }
-  if (hit?.kind === 'line') {
+  // Dragging draws a new line. Only the end handles of the selected line adjust it,
+  // and Alt-drag moves a line; a click without dragging selects the line under it.
+  const hit = hitTest(x, y);
+  if (hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey) { drag = { kind: 'end', line: hit.line, end: hit.end }; return; }
+  if (hit && e.altKey) {
     const v = viewCam(c);
     drag = { kind: 'move', line: hit.line, sx: x, sy: y, moved: false, a0: rawToView(c, v, hit.line.a), b0: rawToView(c, v, hit.line.b) };
     return;
   }
-  drag = { kind: 'draw', a: toImg(x, y), b: null, sx: x, sy: y };
+  drag = { kind: 'draw', a: toImg(x, y), b: null, sx: x, sy: y, hit };
 });
 imgCanvas.addEventListener('pointermove', (e) => {
   const [x, y] = evPos(e);
   if (!drag) {
-    const hit = e.altKey ? null : hitTest(x, y);
-    imgCanvas.style.cursor = hit?.kind === 'end' ? 'crosshair' : hit ? 'move' : 'crosshair';
+    const hit = hitTest(x, y);
+    const handle = hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey;
+    imgCanvas.style.cursor = handle ? 'grab' : hit && e.altKey ? 'move' : hit ? 'pointer' : 'crosshair';
     if ((hit?.line || null) !== state.hoverLine) { state.hoverLine = hit?.line || null; drawImage(); }
     return;
   }
@@ -1229,7 +1233,7 @@ imgCanvas.addEventListener('pointerup', () => {
         onLinesChanged(true);
       }
     } else {
-      selectLine(null);
+      selectLine(d.hit?.line || null); // a click: select the line under the cursor (or none)
     }
   } else if (d.kind === 'move') {
     if (!d.moved) selectLine(d.line);
@@ -1346,7 +1350,9 @@ $('rect-fov').addEventListener('change', (e) => {
 
 function selectLine(line) {
   state.selectedLine = line;
-  if (line) { state.selectedLabel = line.label; $('line-label').value = line.label; }
+  // highlight its label, but leave the "Line label" field alone: that is the label of the
+  // next line you draw (rename a line with the bar next to it)
+  if (line) state.selectedLabel = line.label;
   updateResults();
   drawImage();
   requestRender();
