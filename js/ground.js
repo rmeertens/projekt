@@ -1,0 +1,220 @@
+// GPU ground projection: every fragment of the ground plane is projected into
+// every camera (with its distortion model) and the images are blended.
+import * as THREE from 'three';
+
+export const BLEND_MODES = {
+  average: 0,
+  tinted: 1,
+  checker: 2,
+  nearest: 3,
+  difference: 4,
+};
+
+const VERT = /* glsl */ `
+varying vec3 vWorld;
+void main() {
+  vec4 w = modelMatrix * vec4(position, 1.0);
+  vWorld = w.xyz;
+  gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+
+function fragSource(N) {
+  let s = /* glsl */ `
+precision highp float;
+varying vec3 vWorld;
+#define N ${N}
+uniform mat4 uW2C[N];
+uniform vec4 uK[N];       // fx fy cx cy
+uniform float uSkew[N];
+uniform vec4 uDa[N];
+uniform vec4 uDb[N];
+uniform float uModel[N];  // 0 pinhole, 1 fisheye
+uniform float uFov[N];
+uniform vec2 uSize[N];
+uniform float uOn[N];
+uniform vec3 uCol[N];
+uniform vec3 uPos[N];
+uniform float uMaxRange;
+uniform int uMode;
+uniform int uA;
+uniform int uB;
+uniform float uChecker;
+uniform vec3 uBg;
+`;
+  for (let i = 0; i < N; i++) s += `uniform sampler2D uTex${i};\n`;
+  s += /* glsl */ `
+float radialP(vec4 Da, vec4 Db, float r2) {
+  float num = 1.0 + r2 * (Da.x + r2 * (Da.y + r2 * Db.x));
+  float den = 1.0 + r2 * (Db.y + r2 * (Db.z + r2 * Db.w));
+  return num / den;
+}
+float thetaD(vec4 Da, float th) {
+  float t2 = th * th;
+  return th * (1.0 + t2 * (Da.x + t2 * (Da.y + t2 * (Da.z + t2 * Da.w))));
+}
+// returns pixel coordinate; ok = 0 if not imageable
+vec2 projectPix(vec3 p, vec4 K, float skew, vec4 Da, vec4 Db, float model, float fov, out float ok) {
+  ok = 0.0;
+  float xd, yd;
+  if (model < 0.5) {
+    if (p.z <= 1e-5) return vec2(0.0);
+    float x = p.x / p.z, y = p.y / p.z;
+    float r2 = x * x + y * y, r = sqrt(r2);
+    if (atan(r) > fov) return vec2(0.0);
+    float rad = radialP(Da, Db, r2);
+    float r1 = r * 1.002 + 1e-4;
+    if (r1 * radialP(Da, Db, r1 * r1) <= r * rad) return vec2(0.0);
+    xd = x * rad + 2.0 * Da.z * x * y + Da.w * (r2 + 2.0 * x * x);
+    yd = y * rad + Da.z * (r2 + 2.0 * y * y) + 2.0 * Da.w * x * y;
+  } else {
+    float r = length(p.xy);
+    float th = atan(r, p.z);
+    if (th > fov) return vec2(0.0);
+    float td = thetaD(Da, th);
+    if (thetaD(Da, th * 1.002 + 1e-4) <= td) return vec2(0.0);
+    float s = r > 1e-9 ? td / r : 1.0 / p.z;
+    xd = p.x * s; yd = p.y * s;
+  }
+  ok = 1.0;
+  return vec2(K.x * xd + skew * yd + K.z, K.y * yd + K.w);
+}
+float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+`;
+  for (let i = 0; i < N; i++) {
+    s += /* glsl */ `
+vec4 cam${i}(vec3 w, out float wt) {
+  wt = 0.0;
+  if (uOn[${i}] < 0.5) return vec4(0.0);
+  float dist = length(w.xy - uPos[${i}].xy);
+  if (dist > uMaxRange) return vec4(0.0);
+  vec3 pc = (uW2C[${i}] * vec4(w, 1.0)).xyz;
+  float ok;
+  vec2 px = projectPix(pc, uK[${i}], uSkew[${i}], uDa[${i}], uDb[${i}], uModel[${i}], uFov[${i}], ok);
+  vec2 sz = uSize[${i}];
+  if (ok < 0.5 || px.x < 0.0 || px.y < 0.0 || px.x > sz.x || px.y > sz.y) return vec4(0.0);
+  float edge = min(min(px.x, sz.x - px.x), min(px.y, sz.y - px.y)) / (0.12 * min(sz.x, sz.y));
+  wt = clamp(edge, 0.02, 1.0) * mix(1.0, 0.15, dist / uMaxRange);
+  return texture2D(uTex${i}, vec2(px.x / sz.x, 1.0 - px.y / sz.y));
+}`;
+  }
+  s += /* glsl */ `
+void main() {
+  vec3 w = vWorld;
+  vec4 c[N];
+  float wt[N];
+`;
+  for (let i = 0; i < N; i++) s += `  c[${i}] = cam${i}(w, wt[${i}]);\n`;
+  s += /* glsl */ `
+  float sw = 0.0; int nValid = 0;
+  for (int i = 0; i < N; i++) { sw += wt[i]; if (wt[i] > 0.0) nValid++; }
+  if (nValid == 0) { gl_FragColor = vec4(uBg, 1.0); return; }
+  vec3 col = vec3(0.0);
+  if (uMode == 0) {
+    for (int i = 0; i < N; i++) col += c[i].rgb * wt[i];
+    col /= sw;
+  } else if (uMode == 1) {
+    for (int i = 0; i < N; i++) col += lum(c[i].rgb) * uCol[i] * wt[i];
+    col = col / sw * 1.25;
+  } else if (uMode == 2) {
+    float tile = floor(w.x / uChecker) + floor(w.y / uChecker);
+    int k = int(mod(tile, float(nValid)));
+    int j = 0;
+    for (int i = 0; i < N; i++) {
+      if (wt[i] > 0.0) { if (j == k) col = c[i].rgb; j++; }
+    }
+  } else if (uMode == 3) {
+    float best = 1e9;
+    for (int i = 0; i < N; i++) {
+      float d = length(w.xy - uPos[i].xy);
+      if (wt[i] > 0.0 && d < best) { best = d; col = c[i].rgb; }
+    }
+  } else {
+    float la = -1.0, lb = -1.0;
+    for (int i = 0; i < N; i++) {
+      if (i == uA && wt[i] > 0.0) la = lum(c[i].rgb);
+      if (i == uB && wt[i] > 0.0) lb = lum(c[i].rgb);
+    }
+    if (la >= 0.0 && lb >= 0.0) {
+      // red = only in A, cyan = only in B, grey = agreement
+      float m = 0.5 * (la + lb);
+      col = vec3(m * 0.35) + vec3(max(la - lb, 0.0), max(lb - la, 0.0), max(lb - la, 0.0)) * 2.2;
+    } else {
+      for (int i = 0; i < N; i++) col += c[i].rgb * wt[i];
+      col = vec3(lum(col / sw) * 0.18);
+    }
+  }
+  gl_FragColor = vec4(col, 1.0);
+}`;
+  return s;
+}
+
+const placeholder = new THREE.DataTexture(new Uint8Array([40, 40, 40, 255]), 1, 1);
+placeholder.needsUpdate = true;
+
+export function createGroundMaterial(N) {
+  if (N === 0) return new THREE.MeshBasicMaterial({ color: 0x1b1f27 });
+  const uniforms = {
+    uW2C: { value: Array.from({ length: N }, () => new THREE.Matrix4()) },
+    uK: { value: Array.from({ length: N }, () => new THREE.Vector4()) },
+    uSkew: { value: new Array(N).fill(0) },
+    uDa: { value: Array.from({ length: N }, () => new THREE.Vector4()) },
+    uDb: { value: Array.from({ length: N }, () => new THREE.Vector4()) },
+    uModel: { value: new Array(N).fill(0) },
+    uFov: { value: new Array(N).fill(1.5) },
+    uSize: { value: Array.from({ length: N }, () => new THREE.Vector2(1, 1)) },
+    uOn: { value: new Array(N).fill(0) },
+    uCol: { value: Array.from({ length: N }, () => new THREE.Vector3(1, 1, 1)) },
+    uPos: { value: Array.from({ length: N }, () => new THREE.Vector3()) },
+    uMaxRange: { value: 20 },
+    uMode: { value: 0 },
+    uA: { value: 0 },
+    uB: { value: 1 },
+    uChecker: { value: 1 },
+    uBg: { value: new THREE.Vector3(0.105, 0.12, 0.15) },
+  };
+  for (let i = 0; i < N; i++) uniforms[`uTex${i}`] = { value: placeholder };
+  return new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: fragSource(N) });
+}
+
+const hexToVec = (hex) => {
+  const c = new THREE.Color(hex);
+  return new THREE.Vector3(...c.toArray()); // raw sRGB values, written straight to the canvas
+};
+
+// cams: [{cam, texture, color, visible}]
+export function updateGroundMaterial(mat, cams, settings) {
+  if (!mat.isShaderMaterial) return;
+  const u = mat.uniforms;
+  cams.forEach(({ cam, texture, color, visible }, i) => {
+    const Rt = [cam.R[0], cam.R[3], cam.R[6], cam.R[1], cam.R[4], cam.R[7], cam.R[2], cam.R[5], cam.R[8]];
+    const C = cam.C;
+    const t = [
+      -(Rt[0] * C[0] + Rt[1] * C[1] + Rt[2] * C[2]),
+      -(Rt[3] * C[0] + Rt[4] * C[1] + Rt[5] * C[2]),
+      -(Rt[6] * C[0] + Rt[7] * C[1] + Rt[8] * C[2]),
+    ];
+    u.uW2C.value[i].set(Rt[0], Rt[1], Rt[2], t[0], Rt[3], Rt[4], Rt[5], t[1], Rt[6], Rt[7], Rt[8], t[2], 0, 0, 0, 1);
+    u.uK.value[i].set(cam.fx, cam.fy, cam.cx, cam.cy);
+    u.uSkew.value[i] = cam.skew || 0;
+    const d = cam.dist;
+    if (cam.model === 'pinhole') {
+      u.uDa.value[i].set(d[0], d[1], d[2], d[3]);
+      u.uDb.value[i].set(d[4], d[5], d[6], d[7]);
+    } else {
+      u.uDa.value[i].set(d[0], d[1], d[2], d[3]);
+      u.uDb.value[i].set(0, 0, 0, 0);
+    }
+    u.uModel.value[i] = cam.model === 'fisheye' ? 1 : 0;
+    u.uFov.value[i] = cam.maxFov;
+    u.uSize.value[i].set(cam.width, cam.height);
+    u.uOn.value[i] = visible && texture ? 1 : 0;
+    u.uCol.value[i].copy(hexToVec(color));
+    u.uPos.value[i].set(C[0], C[1], C[2]);
+    u[`uTex${i}`].value = texture || placeholder;
+  });
+  u.uMaxRange.value = settings.maxRange;
+  u.uMode.value = BLEND_MODES[settings.blend] ?? 0;
+  u.uA.value = settings.camA;
+  u.uB.value = settings.camB;
+  u.uChecker.value = settings.checker;
+}

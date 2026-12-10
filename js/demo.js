@@ -1,0 +1,205 @@
+// Synthetic surround-view scene: a car with four fisheye cameras and one narrow
+// pinhole camera on a road with lane lines, parking slots, a crosswalk and
+// calibration checkerboards. Images are rendered from the TRUE calibration; the
+// calibration handed to the tool has a small error in the left camera.
+
+import { parseCalibration, unprojectCam, worldToPixel, inImage, M3, DEG } from './camera.js';
+
+const FISHEYE = (name, t, rpy) => ({
+  name, image: `${name}.png`, width: 960, height: 640,
+  intrinsics: { model: 'fisheye', fx: 268, fy: 268, cx: 481.5, cy: 318.2, distortion: [0.052, -0.011, 0.0021, -0.0002] },
+  extrinsics: { type: 'camera_to_world', camera_frame: 'ros', translation: t, rpy_deg: rpy },
+});
+
+const TRUE_CAMS = [
+  FISHEYE('front', [2.45, 0.0, 0.72], [0, 24, 0]),
+  FISHEYE('rear', [-2.35, 0.0, 0.95], [0, 28, 180]),
+  FISHEYE('left', [0.95, 1.02, 1.05], [0, 48, 90]),
+  FISHEYE('right', [0.95, -1.02, 1.05], [0, 48, -90]),
+  {
+    name: 'front_narrow', image: 'front_narrow.png', width: 960, height: 540,
+    intrinsics: { model: 'pinhole', fx: 720, fy: 720, cx: 478.4, cy: 271.6, distortion: [-0.115, 0.034, 0.0004, -0.0003, 0.0] },
+    extrinsics: { type: 'camera_to_world', camera_frame: 'ros', translation: [1.25, 0.0, 1.42], rpy_deg: [0, 7, 0] },
+  },
+];
+
+// ground painting ------------------------------------------------------------
+const LINE_W = 0.15;
+const LANE_Y = 1.8;
+
+// straight ground segments also used to create demo annotations
+export const DEMO_SEGMENTS = [
+  { label: 'lane L', a: [-15, LANE_Y], b: [15, LANE_Y] },
+  { label: 'lane R', a: [-15, -LANE_Y], b: [15, -LANE_Y] },
+  { label: 'stop', a: [7, -LANE_Y], b: [7, LANE_Y] },
+  ...[-5, -2.5, 0, 2.5, 5].map((x, i) => ({ label: `slot ${i + 1}`, a: [x, 4.4], b: [x, 9.4] })),
+  { label: 'slot front', a: [-7.5, 4.4], b: [7.5, 4.4] },
+  { label: 'dash R', a: [-15, -5.4], b: [15, -5.4] },
+];
+
+function hash(x, y) {
+  let h = Math.sin(x * 127.1 + y * 311.7) * 43758.5453;
+  return h - Math.floor(h);
+}
+function vnoise(x, y) {
+  const xi = Math.floor(x), yi = Math.floor(y), xf = x - xi, yf = y - yi;
+  const u = xf * xf * (3 - 2 * xf), v = yf * yf * (3 - 2 * yf);
+  const a = hash(xi, yi), b = hash(xi + 1, yi), c = hash(xi, yi + 1), d = hash(xi + 1, yi + 1);
+  return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+}
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
+// coverage of the band |d| < hw with an anti-aliasing footprint aa
+const band = (d, hw, aa) => clamp01((hw - Math.abs(d)) / aa + 0.5);
+const box = (x, y, x0, x1, y0, y1, aa) => Math.min(clamp01((x - x0) / aa + 0.5), clamp01((x1 - x) / aa + 0.5), clamp01((y - y0) / aa + 0.5), clamp01((y1 - y) / aa + 0.5));
+
+function ground(x, y, aa) {
+  // asphalt
+  const n = 0.045 * vnoise(x * 2.3, y * 2.3) + 0.03 * vnoise(x * 11, y * 11) + 0.02 * hash(Math.floor(x * 40), Math.floor(y * 40));
+  let r = 0.27 + n, g = 0.275 + n, b = 0.29 + n;
+  const paint = (cov, pr, pg, pb) => {
+    if (cov <= 0) return;
+    r += (pr - r) * cov; g += (pg - g) * cov; b += (pb - b) * cov;
+  };
+  const W = 0.9;
+  // lane boundaries
+  if (Math.abs(x) < 15) {
+    paint(band(y - LANE_Y, LINE_W / 2, aa), W, W, W * 0.98);
+    paint(band(y + LANE_Y, LINE_W / 2, aa), W, W, W * 0.98);
+    // dashed yellow line on the right
+    const ph = ((x + 15) % 6 + 6) % 6;
+    paint(band(y + 5.4, LINE_W / 2, aa) * box(ph, 0, 0, 3, -1, 1, aa), 0.92, 0.78, 0.2);
+  }
+  // stop line + crosswalk in front
+  paint(box(x, y, 7 - 0.15, 7 + 0.15, -LANE_Y, LANE_Y, aa), W, W, W);
+  if (x > 8.5 - aa && x < 11.5 + aa) {
+    for (let k = -5; k <= 5; k++) paint(box(x, y, 8.5, 11.5, k - 0.25, k + 0.25, aa), W, W, W);
+  }
+  // forward arrow
+  paint(Math.max(box(x, y, 3.6, 5.0, -0.12, 0.12, aa), x > 5 && x < 6 ? band(y, (6 - x) * 0.45, aa) : 0), W, W, W);
+  // parking slots on the left
+  for (const px of [-5, -2.5, 0, 2.5, 5]) paint(box(x, y, px - LINE_W / 2, px + LINE_W / 2, 4.4, 9.4, aa), W, W, W);
+  paint(box(x, y, -7.5, 7.5, 4.4 - LINE_W / 2, 4.4 + LINE_W / 2, aa), W, W, W);
+  // calibration checkerboards (4x4 squares of 0.4 m) in the four corners
+  for (const [bx, by] of [[3.8, 3.0], [3.8, -3.0], [-3.8, 3.0], [-3.8, -3.0]]) {
+    const lx = x - (bx - 0.9), ly = y - (by - 0.9);
+    if (lx > -aa && ly > -aa && lx < 1.8 + aa && ly < 1.8 + aa) {
+      const frame = box(lx, ly, 0, 1.8, 0, 1.8, aa);
+      paint(frame, 0.95, 0.95, 0.95);
+      const ix = Math.floor((lx - 0.1) / 0.4), iy = Math.floor((ly - 0.1) / 0.4);
+      if (ix >= 0 && iy >= 0 && ix < 4 && iy < 4 && (ix + iy) % 2 === 0) {
+        paint(box(lx, ly, 0.1 + ix * 0.4, 0.5 + ix * 0.4, 0.1 + iy * 0.4, 0.5 + iy * 0.4, aa), 0.05, 0.05, 0.05);
+      }
+    }
+  }
+  // the car itself (seen as a dark shape at the image borders)
+  paint(box(x, y, -2.45, 2.5, -1.0, 1.0, aa), 0.1, 0.12, 0.16);
+  return [r, g, b];
+}
+
+function renderCamera(cam) {
+  const { width: W, height: H } = cam;
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  const ctx = canvas.getContext('2d');
+  const img = ctx.createImageData(W, H);
+  const R = cam.R, C = cam.C;
+  let hits = new Float64Array((W + 1) * 3); // x, y, valid  (or elevation, -, 0 for sky)
+  let hitsBelow = new Float64Array((W + 1) * 3);
+  const castRow = (v, out) => {
+    for (let u = 0; u <= W; u++) {
+      const r = unprojectCam(cam, u + 0.5, v + 0.5);
+      if (!r) { out[u * 3] = 0; out[u * 3 + 2] = 0; continue; }
+      const dx = R[0] * r[0] + R[1] * r[1] + R[2] * r[2];
+      const dy = R[3] * r[0] + R[4] * r[1] + R[5] * r[2];
+      const dz = R[6] * r[0] + R[7] * r[1] + R[8] * r[2];
+      if (dz < -1e-6) {
+        const s = -C[2] / dz;
+        out[u * 3] = C[0] + dx * s; out[u * 3 + 1] = C[1] + dy * s; out[u * 3 + 2] = 1;
+      } else { out[u * 3] = dz; out[u * 3 + 2] = 0; }
+    }
+  };
+  castRow(0, hits);
+  for (let v = 0; v < H; v++) {
+    castRow(v + 1, hitsBelow);
+    for (let u = 0; u < W; u++) {
+      const o = (v * W + u) * 4;
+      let col;
+      if (hits[u * 3 + 2]) {
+        const x = hits[u * 3], y = hits[u * 3 + 1];
+        let aa = 0.01;
+        if (hits[u * 3 + 5]) aa = Math.max(aa, Math.hypot(hits[u * 3 + 3] - x, hits[u * 3 + 4] - y));
+        if (hitsBelow[u * 3 + 2]) aa = Math.max(aa, Math.hypot(hitsBelow[u * 3] - x, hitsBelow[u * 3 + 1] - y));
+        aa = Math.min(aa, 3);
+        col = ground(x, y, aa);
+        // distance haze
+        const dist = Math.hypot(x - C[0], y - C[1]);
+        const f = clamp01((dist - 25) / 40);
+        col = col.map((c, i) => c + ([0.62, 0.7, 0.8][i] - c) * f);
+      } else {
+        const t = clamp01(hits[u * 3] * 1.5);
+        col = [0.75 - 0.4 * t, 0.82 - 0.3 * t, 0.92 - 0.1 * t];
+      }
+      // mild vignette
+      const nx = (u - cam.cx) / W, ny = (v - cam.cy) / H;
+      const vig = 1 - 0.35 * (nx * nx + ny * ny);
+      img.data[o] = Math.round(255 * Math.pow(clamp01(col[0] * vig), 1 / 1.6));
+      img.data[o + 1] = Math.round(255 * Math.pow(clamp01(col[1] * vig), 1 / 1.6));
+      img.data[o + 2] = Math.round(255 * Math.pow(clamp01(col[2] * vig), 1 / 1.6));
+      img.data[o + 3] = 255;
+    }
+    [hits, hitsBelow] = [hitsBelow, hits];
+  }
+  ctx.putImageData(img, 0, 0);
+  return canvas;
+}
+
+// Visible part (longest run) of a ground segment in a camera image
+function visibleRun(cam, a, b, maxRange) {
+  const N = 200;
+  let best = null, cur = null;
+  for (let i = 0; i <= N; i++) {
+    const t = i / N;
+    const P = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0];
+    const px = worldToPixel(cam, P);
+    const ok = px && inImage(cam, px, -25) && Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) < maxRange &&
+      !(Math.abs(P[0]) < 2.6 && Math.abs(P[1]) < 1.1);
+    if (ok) {
+      if (!cur) cur = { t0: t, t1: t, p0: px, p1: px };
+      cur.t1 = t; cur.p1 = px;
+      if (!best || cur.t1 - cur.t0 > best.t1 - best.t0) best = { ...cur };
+    } else cur = null;
+  }
+  if (!best) return null;
+  const len = Math.hypot(b[0] - a[0], b[1] - a[1]) * (best.t1 - best.t0);
+  return len > 1.2 ? best : null;
+}
+
+export function buildDemo() {
+  const truth = parseCalibration({ cameras: TRUE_CAMS });
+  const images = {};
+  for (const cam of truth.cameras) images[cam.image] = renderCamera(cam);
+
+  // annotations from the true calibration (shrunk a bit so endpoints sit inside the paint)
+  const lines = [];
+  for (const seg of DEMO_SEGMENTS) {
+    const found = [];
+    for (const cam of truth.cameras) {
+      const run = visibleRun(cam, seg.a, seg.b, cam.model === 'pinhole' ? 22 : 9);
+      if (!run) continue;
+      const shrink = (t0, t1, k) => t0 + (t1 - t0) * k;
+      const ta = shrink(run.t0, run.t1, 0.06), tb = shrink(run.t0, run.t1, 0.94);
+      const P = (t) => [seg.a[0] + (seg.b[0] - seg.a[0]) * t, seg.a[1] + (seg.b[1] - seg.a[1]) * t, 0];
+      found.push({ camera: cam.name, label: seg.label, a: worldToPixel(cam, P(ta)), b: worldToPixel(cam, P(tb)) });
+    }
+    if (found.length >= 2) lines.push(...found);
+  }
+  for (const l of lines) { l.a = l.a.map((v) => Math.round(v * 10) / 10); l.b = l.b.map((v) => Math.round(v * 10) / 10); }
+
+  // calibration handed to the user: left camera is off by 1.5 deg yaw and 1 deg pitch
+  const calib = JSON.parse(JSON.stringify({ world_up: 'z', ground_height: 0, cameras: TRUE_CAMS }));
+  const left = calib.cameras.find((c) => c.name === 'left');
+  left.extrinsics.rpy_deg = [0, 47, 91.5];
+  return { calib, images, lines };
+}
+
+export { M3, DEG };
