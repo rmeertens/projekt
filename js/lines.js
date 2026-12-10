@@ -326,17 +326,17 @@ export function fitCandidate(P, A, B, c, { minCover = 0.4, keepExtent = false } 
 // fit where the edge was detected, refine that in the image, then stretch it to the full
 // drawn extent and refine again along all of it (the image often shows the edge further
 // out than the detection raster reaches). Returns {a, b, n} or null.
-export function snapToEdge(cam, lum, P, A, B, cand, groundZ = 0) {
+export function snapToEdge(cam, lum, P, A, B, cand, groundZ = 0, { searchM = 0.08 } = {}) {
   const part = fitCandidate(P, A, B, cand, { keepExtent: false });
   if (!part) return null;
-  const r1 = refineInImage(cam, lum, part, groundZ);
+  const r1 = refineInImage(cam, lum, part, groundZ, { searchM });
   const dx = r1.b[0] - r1.a[0], dy = r1.b[1] - r1.a[1], L = Math.hypot(dx, dy);
   const ux = dx / L, uy = dy / L;
   const pr = (Q) => (Q[0] - r1.a[0]) * ux + (Q[1] - r1.a[1]) * uy;
   let ta = pr(A), tb = pr(B);
   const full = { ...r1, a: [r1.a[0] + ux * ta, r1.a[1] + uy * ta], b: [r1.a[0] + ux * tb, r1.a[1] + uy * tb] };
   const stretched = Math.max(Math.abs(ta), Math.abs(tb - L)) > 0.05;
-  return stretched ? refineInImage(cam, lum, full, groundZ, { searchM: 0.12 }) : full;
+  return stretched ? refineInImage(cam, lum, full, groundZ, { searchM: Math.max(0.12, searchM * 1.5) }) : full;
 }
 
 // ---------------------------------------------------------------- refinement in the image

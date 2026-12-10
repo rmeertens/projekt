@@ -13,7 +13,7 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 - `js/optimize.js`: auto-calibration (Levenberg-Marquardt, Huber loss) of unlocked cameras' nudges so same-label lines coincide. No DOM.
 - `js/ground.js`: GLSL ground projection shader (generated per camera count).
 - `js/io.js`: zip reader, folder drop, base64url + deflate-raw bundle encoding, image recompression.
-- `js/app.js`: UI, three.js scene, annotator, share dialog, URL loading (`?config=`, `#b=`, `?demo`).
+- `js/app.js`: UI, three.js scene, annotator, share dialog, URL loading (`?config=`, `#b=`, `?demo`, `?tab=`). The main area has four tabs (Preview, Lines, Align, Settings) that show different panels of one CSS grid (`body.tab-*` classes in `css/style.css`); line detection parameters live in `state.settings.det` (`DET_FIELDS`, stored in localStorage).
 - `js/demo.js`: synthetic surround-view rig (left camera deliberately off by 1.5° yaw / 1° pitch).
 - `examples/starter-kit/`: the downloadable starter kit (same rig as the demo, as files + README). Also used by `?config=examples/starter-kit/calibration.json&lines=lines.json`.
 - `examples/projekt-starter-kit.zip`: built from the folder above. **After changing the kit, `tools/make_link.py` or the calibration format, rebuild it**: `node tools/build_format_reference.mjs && python3 tools/build_starter_kit.py`, and commit the zip.
@@ -23,7 +23,7 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 Conventions: world is z-up, ground is z = ground_height; internally cameras use the OpenCV optical frame and `cam.R` maps camera → world.
 
 ## Testing
-- Serve with `python3 -m http.server 8000` and open `/?demo`. The demo should report 20 / 31 pairs in tolerance; nudging the left camera by yaw −1.5°, pitch +1° gives 31 / 31.
+- Serve with `python3 -m http.server 8000` and open `/?demo` (the Align tab, `/?demo&tab=align`, shows the table). The demo should report 20 / 31 pairs in tolerance; nudging the left camera by yaw −1.5°, pitch +1° gives 31 / 31.
 - Auto features on the demo: lock all cameras except `left`, then *Auto-calibrate* with the demo lines gives 31 / 31 (left yaw ≈ −1.5°, pitch ≈ +1°); *Auto-align ⟳* from no lines recovers left to within ~0.01° (RMS ≈ 1 cm). Snapped BEV lines land within ~1.5 cm of the true paint edge.
 - `js/demo.js` anti-aliases per axis (pixel footprint along x and y) so edges are as sharp as a real camera's; after changing the renderer, regenerate `examples/starter-kit/images/*.jpg` from `?demo` (JPEG q0.9) and rebuild the kit zip.
 - Camera maths can be tested in Node by importing `js/camera.js` directly (round-trip project/unproject, `correctedCalibration` re-parse).

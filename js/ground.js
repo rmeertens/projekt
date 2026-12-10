@@ -8,6 +8,7 @@ export const BLEND_MODES = {
   checker: 2,
   nearest: 3,
   difference: 4,
+  fade: 5,
 };
 
 const VERT = /* glsl */ `
@@ -39,6 +40,7 @@ uniform int uMode;
 uniform int uA;
 uniform int uB;
 uniform float uChecker;
+uniform float uFade;
 uniform vec3 uBg;
 `;
   for (let i = 0; i < N; i++) s += `uniform sampler2D uTex${i};\n`;
@@ -128,6 +130,18 @@ void main() {
       float d = length(w.xy - uPos[i].xy);
       if (wt[i] > 0.0 && d < best) { best = d; col = c[i].rgb; }
     }
+  } else if (uMode == 5) {
+    // fade from camera A to camera B where both see the ground
+    vec3 ca = vec3(0.0), cb = vec3(0.0); bool ha = false, hb = false;
+    for (int i = 0; i < N; i++) {
+      if (i == uA && wt[i] > 0.0) { ca = c[i].rgb; ha = true; }
+      if (i == uB && wt[i] > 0.0) { cb = c[i].rgb; hb = true; }
+    }
+    if (ha && hb) col = mix(ca, cb, uFade);
+    else {
+      for (int i = 0; i < N; i++) col += c[i].rgb * wt[i];
+      col = vec3(lum(col / sw) * 0.18);
+    }
   } else {
     float la = -1.0, lb = -1.0;
     for (int i = 0; i < N; i++) {
@@ -170,6 +184,7 @@ export function createGroundMaterial(N) {
     uA: { value: 0 },
     uB: { value: 1 },
     uChecker: { value: 1 },
+    uFade: { value: 0.5 },
     uBg: { value: new THREE.Vector3(0.105, 0.12, 0.15) },
   };
   for (let i = 0; i < N; i++) uniforms[`uTex${i}`] = { value: placeholder };
@@ -217,4 +232,5 @@ export function updateGroundMaterial(mat, cams, settings) {
   u.uA.value = settings.camA;
   u.uB.value = settings.camB;
   u.uChecker.value = settings.checker;
+  u.uFade.value = settings.fade ?? 0.5;
 }

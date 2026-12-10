@@ -34,9 +34,30 @@ const state = {
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
-    imgMode: 'raw', rectFov: 120, matchTol: 0.4, snap: true,
+    imgMode: 'raw', rectFov: 120, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
+    det: null, // line detection parameters, see DET_FIELDS
   },
+  tab: 'preview',
 };
+
+// line detection parameters: [key, label, default, step, help, min, max]
+const DET_FIELDS = [
+  ['cell', 'Ground cell (m)', 0.05, 0.01, 'Edges are searched in a bird\'s-eye raster of each camera with cells of this size. Smaller: finer but slower and noisier.', 0.02, 0.25],
+  ['range', 'Search range (m)', 14, 1, 'Only ground within this distance of each camera is searched (also limited by Max range).', 2, 80],
+  ['minPx', 'Min. image pixels per cell', 0.5, 0.1, 'Ground cells covered by fewer image pixels than this (far away, too blurry) are skipped.', 0.05, 20],
+  ['minThr', 'Min. edge contrast', 0.02, 0.005, 'Weakest light/dark step (in 0–1 brightness) that counts as an edge. Raise it to ignore faint texture.', 0.002, 0.5],
+  ['minLen', 'Min. line length (m)', 1.0, 0.1, 'Shorter straight edges are ignored.', 0.2, 20],
+  ['maxGap', 'Max. gap in a line (m)', 0.3, 0.05, 'Gaps up to this length (worn paint, dashes) are bridged within one line.', 0, 5],
+  ['maxRms', 'Max. straightness error (m)', 0.04, 0.005, 'Largest RMS distance of the edge points from the fitted straight line.', 0.005, 0.5],
+  ['maxLines', 'Max. lines per camera', 80, 5, 'At most this many lines are kept per camera (strongest first).', 1, 500],
+  ['searchM', 'Refine search (± m)', 0.08, 0.01, 'How far across a line the sub-pixel refinement in the original image looks for the edge. Also used when snapping.', 0.01, 0.5],
+  ['refine', 'Refine in the original image', true, 0, 'Move detected lines onto the exact edge in the camera image (sub-pixel). Off: keep the raster position.'],
+  ['angTol', 'Match angle ≤ (°)', 4, 0.5, 'Largest angle between two cameras\' copies of a line to pair them (auto-propose).', 0.5, 30],
+];
+const tabLayout = { preview: 'split', lines: '2d', align: 'split' }; // 2D/3D layout per tab
+const detDefaults = () => Object.fromEntries(DET_FIELDS.map((f) => [f[0], f[2]]));
+state.settings.det = detDefaults();
+try { Object.assign(state.settings.det, JSON.parse(localStorage.getItem('projekt.det') || '{}')); } catch {}
 
 // ---------------------------------------------------------------- three.js setup
 const viewport = $('viewport');
@@ -114,6 +135,7 @@ function layoutPanes() {
 
 function render() {
   const W = viewport.clientWidth, H = viewport.clientHeight;
+  if (!W || !H) return; // tab without the 2D/3D view
   const size = renderer.getSize(new THREE.Vector2());
   if (size.x !== W || size.y !== H) renderer.setSize(W, H, false);
   const dpr = renderer.getPixelRatio();
@@ -1058,7 +1080,8 @@ function drawImageInner() {
 
   // other cameras' lines reprojected through the ground into this camera
   const ownLabels = new Set(state.lines.filter((l) => l.camera === v.name).map((l) => l.label));
-  for (const l of shownLines()) {
+  const detOnly = state.tab === 'settings'; // Settings: only the detected edges
+  for (const l of detOnly ? [] : shownLines()) {
     if (l.camera === v.name) continue;
     const oc = camByName(l.camera);
     if (!oc) continue;
@@ -1080,8 +1103,24 @@ function drawImageInner() {
     }
   }
 
+  // edges found by the line detector (yellow), to check the detection settings
+  if (state.settings.showDet || state.tab === 'settings') {
+    const segs = detectedSegments(c);
+    ctx.lineWidth = 1.6;
+    for (const sg of segs) {
+      const pts = sampleGroundInto(v, [sg.a[0], sg.a[1], g], [sg.b[0], sg.b[1], g], 24);
+      ctx.strokeStyle = '#000a'; ctx.lineWidth = 3.2; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
+      ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 1.6; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
+    }
+    const txt = `${segs.length} edge line${segs.length === 1 ? '' : 's'} detected in ${c.cam.name}`;
+    ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
+    tag(ctx, txt, Math.max(ix0, 0) + 10 + ctx.measureText(txt).width / 2, Math.max(iy0, 0) + 16, '#ffe14d', '#000b');
+    const dc = $('det-count');
+    if (dc) dc.textContent = `${c.cam.name}: ${segs.length} edge lines`;
+  }
+
   // own lines
-  for (const l of state.lines) {
+  for (const l of detOnly ? [] : state.lines) {
     if (l.camera !== v.name) continue;
     const lv = lineInView(c, v, l);
     if (!lv) continue;
@@ -1189,7 +1228,7 @@ imgCanvas.addEventListener('pointerdown', (e) => {
   if (!c) return;
   imgCanvas.setPointerCapture(e.pointerId);
   const [x, y] = evPos(e);
-  if (e.button === 1 || e.button === 2 || e.shiftKey) {
+  if (e.button === 1 || e.button === 2 || e.shiftKey || state.tab === 'settings') {
     drag = { kind: 'pan', x, y, ox: iview.ox, oy: iview.oy };
     return;
   }
@@ -1321,7 +1360,7 @@ function snapLineInImage(c, line) {
   const top = Math.max(0, ...cands.map((x) => x.score));
   cands = cands.filter((x) => x.score >= 0.3 * top).sort((p, q) => Math.abs(p.off) - Math.abs(q.off));
   for (const cand of cands) {
-    const r0 = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), P, A, B, cand, g);
+    const r0 = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), P, A, B, cand, g, { searchM: state.settings.det.searchM });
     const vp = r0 && visiblePart(c, r0.a, r0.b, { range: false, minLen: 0.05 });
     if (!vp) continue;
     const r = { a: vp[0], b: vp[1] };
@@ -1539,14 +1578,27 @@ function detection(c) {
   if (!c.imageKey) return null;
   const im = state.images.get(c.imageKey);
   const cam = c.cam;
-  const range = Math.min(state.settings.maxRange, 14);
-  const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ].join('|');
+  const det = state.settings.det;
+  const range = Math.min(state.settings.maxRange, det.range);
+  const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, det.cell, det.minPx, det.minThr].join('|');
   const hit = detCache.get(cam.name);
   if (hit && hit.key === key && hit.source === im.source) return hit.P;
-  const raster = groundRaster(cam, luminance(im.source), { range, cell: 0.05, groundZ: state.settings.groundZ });
-  const P = edgePoints(raster);
+  const raster = groundRaster(cam, luminance(im.source), { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx });
+  const P = edgePoints(raster, { minThr: det.minThr });
   detCache.set(cam.name, { key, source: im.source, P });
   return P;
+}
+// straight edge segments found in one camera (cached with its edge points)
+const segOpts = () => { const d = state.settings.det; return { minLen: d.minLen, maxGap: d.maxGap, maxRms: d.maxRms, maxLines: d.maxLines }; };
+const segCache = new Map();
+function detectedSegments(c) {
+  const P = detection(c);
+  if (!P) return [];
+  const key = JSON.stringify(segOpts()), hit = segCache.get(c.cam.name);
+  if (hit && hit.P === P && hit.key === key) return hit.segs;
+  const segs = detectSegments(P, segOpts());
+  segCache.set(c.cam.name, { P, key, segs });
+  return segs;
 }
 const nextFrame = () => new Promise((r) => setTimeout(r, 20));
 const AUTO_PREFIX = 'auto ';
@@ -1556,8 +1608,9 @@ function autoMsg(html, kind = '') { const el = $('auto-msg'); el.className = 'ms
 // Detect paint in every camera, match it across cameras and replace the auto lines.
 function proposeLines(tol) {
   const usable = state.cams.filter((c) => c.imageKey && c.visible);
-  const segsPerCam = usable.map((c) => detectSegments(detection(c), { minLen: 1.0 }));
-  const groups = matchSegments(segsPerCam, { angTol: 4, distTol: tol, gapTol: 1.0 });
+  const det = state.settings.det;
+  const segsPerCam = usable.map((c) => detectedSegments(c));
+  const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0 });
   state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
   const g = state.settings.groundZ;
   let k = 1;
@@ -1567,7 +1620,7 @@ function proposeLines(tol) {
     for (const [ci, seg] of group) {
       const cam = usable[ci].cam;
       const im = state.images.get(usable[ci].imageKey);
-      const s = refineInImage(cam, luminance(im.source), seg, g);
+      const s = det.refine ? refineInImage(cam, luminance(im.source), seg, g, { searchM: det.searchM }) : seg;
       const a = worldToPixel(cam, [s.a[0], s.a[1], g]), b = worldToPixel(cam, [s.b[0], s.b[1], g]);
       if (a && b && inImage(cam, a, 1) && inImage(cam, b, 1)) {
         made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
@@ -1801,7 +1854,7 @@ function linesFromGround(A, B) {
     if (snap) {
       seg = null;
       for (const cand of cands.filter((x) => x.pol === pol)) {
-        const r = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), detection(c), part[0], part[1], cand, g);
+        const r = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), detection(c), part[0], part[1], cand, g, { searchM: state.settings.det.searchM });
         // the snapped ends can shift just out of view: keep the part this camera sees
         seg = r && visiblePart(c, r.a, r.b);
         if (seg) break;
@@ -1829,16 +1882,7 @@ function fmt(v, d) { return v == null ? '—' : v.toFixed(d); }
 function updateResults() {
   lastResults = computeResults();
   const el = $('results-body');
-  const chips = $('label-chips');
-  chips.innerHTML = '';
-  for (const r of lastResults) {
-    const b = document.createElement('button');
-    b.textContent = r.label;
-    b.className = state.selectedLabel === r.label ? 'on' : '';
-    b.title = 'Use this label for the next line';
-    b.addEventListener('click', () => { $('line-label').value = r.label; state.selectedLabel = r.label; updateResults(); drawImage(); requestRender(); });
-    chips.appendChild(b);
-  }
+  renderGroups();
   if (!lastResults.length) {
     el.innerHTML = '<p class="empty">Mark the same ground line in two or more cameras (same label) to compare where they project. Try <b>Load demo</b>.</p>';
     return;
@@ -1867,6 +1911,7 @@ function updateResults() {
   }
   html += '</tbody></table>';
   el.innerHTML = html;
+  el.querySelectorAll('tr[data-label]').forEach((tr) => tr.addEventListener('dblclick', () => setTab('lines')));
   el.querySelectorAll('tr[data-label]').forEach((tr) => tr.addEventListener('click', () => {
     const label = tr.dataset.label;
     state.selectedLabel = label; $('line-label').value = label;
@@ -1908,11 +1953,207 @@ bindSetting('set-frustums', 'frustums', (v) => v, rebuildFrustums);
 bindSetting('set-labels', 'labels', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
-bindSetting('set-match-tol', 'matchTol', (v) => Math.max(0.05, +v), () => {});
+// the match tolerance has an input in the Align tab and one in Settings: keep them in step
+for (const el of document.querySelectorAll('input.match-tol')) {
+  el.addEventListener('input', () => {
+    const v = +el.value;
+    if (!isFinite(v)) return;
+    state.settings.matchTol = Math.max(0.05, v);
+    for (const o of document.querySelectorAll('input.match-tol')) if (o !== el) o.value = el.value;
+  });
+}
+
+// ---- line detection settings (Settings tab)
+function saveDet() { try { localStorage.setItem('projekt.det', JSON.stringify(state.settings.det)); } catch {} }
+function onDetChanged() { detCache.clear(); segCache.clear(); saveDet(); drawImage(); }
+function renderDetSettings() {
+  const grid = $('det-settings'), det = state.settings.det;
+  grid.innerHTML = '';
+  for (const [key, label, , step, help, min, max] of DET_FIELDS) {
+    let el = $(`det-${key}`);
+    if (!el) {
+      const lab = document.createElement('label');
+      lab.title = help;
+      if (typeof det[key] === 'boolean') {
+        lab.className = 'chk';
+        lab.innerHTML = `<span><input id="det-${key}" type="checkbox"> ${esc(label)}</span>`;
+      } else lab.innerHTML = `${esc(label)}<input id="det-${key}" type="number" step="${step}" min="${min}" max="${max}">`;
+      grid.appendChild(lab);
+      el = $(`det-${key}`);
+      el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
+        if (el.type === 'checkbox') det[key] = el.checked;
+        else { const v = +el.value; if (el.value === '' || !isFinite(v)) return; det[key] = Math.min(max, Math.max(min, v)); }
+        onDetChanged();
+      });
+    }
+    if (el.type === 'checkbox') el.checked = det[key]; else el.value = det[key];
+  }
+}
+// angTol's input sits in the matching section; it is bound like the others
+(function bindAngTol() {
+  const el = $('det-angTol'), f = DET_FIELDS.find((x) => x[0] === 'angTol');
+  el.title = f[4];
+  el.addEventListener('input', () => { const v = +el.value; if (el.value !== '' && isFinite(v)) { state.settings.det.angTol = Math.min(f[6], Math.max(f[5], v)); saveDet(); } });
+})();
+renderDetSettings();
+$('det-angTol').value = state.settings.det.angTol;
+$('btn-det-reset').addEventListener('click', () => {
+  state.settings.det = detDefaults();
+  renderDetSettings(); $('det-angTol').value = state.settings.det.angTol;
+  onDetChanged();
+});
+$('img-det').addEventListener('change', (e) => { state.settings.showDet = e.target.checked; drawImage(); });
+
+// ---- Preview tab: blend mode, A/B, fade slider
+const BLEND_HINTS = {
+  average: 'All cameras blended. Doubled paint means the cameras disagree.',
+  tinted: 'Each camera in its own colour: where colours separate, the cameras disagree.',
+  checker: 'Tiles alternate between cameras: lines should run straight across tile borders.',
+  nearest: 'Each point from the closest camera: look for kinks at the seams.',
+  difference: 'Where A and B both see the ground: red only in A, cyan only in B, grey where they agree.',
+  fade: 'Slide from camera A to camera B (or press Play): anything that moves while you slide is misaligned.',
+};
+function updateBlendUI() {
+  const m = state.settings.blend, bar = $('preview-bar');
+  bar.classList.toggle('ab', m === 'difference' || m === 'fade');
+  bar.classList.toggle('fade', m === 'fade');
+  bar.classList.toggle('checker', m === 'checker');
+  $('blend-hint').textContent = BLEND_HINTS[m] || '';
+  if (m !== 'fade') stopFade();
+}
+function setFade(f) {
+  state.settings.fade = f;
+  $('set-fade').value = f;
+  if (groundMat.isShaderMaterial) groundMat.uniforms.uFade.value = f;
+  requestRender();
+}
+let fadeAnim = null;
+function stopFade() { if (fadeAnim) cancelAnimationFrame(fadeAnim); fadeAnim = null; $('btn-fade-play').classList.remove('on'); $('btn-fade-play').textContent = '▶ Play'; }
+$('btn-fade-play').addEventListener('click', () => {
+  if (fadeAnim) return stopFade();
+  const t0 = performance.now() - Math.acos(1 - 2 * state.settings.fade) / Math.PI * 1200;
+  const step = (t) => { setFade(0.5 - 0.5 * Math.cos(((t - t0) / 1200) * Math.PI)); fadeAnim = requestAnimationFrame(step); };
+  fadeAnim = requestAnimationFrame(step);
+  $('btn-fade-play').classList.add('on'); $('btn-fade-play').textContent = '❚❚ Pause';
+});
+$('set-fade').addEventListener('input', (e) => { stopFade(); setFade(+e.target.value); });
+$('set-blend').addEventListener('change', updateBlendUI);
+$('btn-swap-ab').addEventListener('click', () => {
+  const s = state.settings;
+  [s.camA, s.camB] = [s.camB, s.camA];
+  $('set-a').value = s.camA; $('set-b').value = s.camB;
+  refreshMaterial();
+});
+updateBlendUI();
+
+// ---- main tabs
+const TABS = ['preview', 'lines', 'align', 'settings'];
+function setTab(t) {
+  if (!TABS.includes(t)) t = 'preview';
+  state.tab = t;
+  for (const x of TABS) document.body.classList.toggle('tab-' + x, x === t);
+  for (const b of document.querySelectorAll('#main-tabs button')) b.classList.toggle('on', b.dataset.tab === t);
+  try { localStorage.setItem('projekt.tab', t); } catch {}
+  if (t === 'settings') renderDetSettings();
+  if (t in tabLayout) setLayout(tabLayout[t]);
+  layoutPanes(); requestRender(); renderGroups();
+  requestAnimationFrame(() => { fitImageView(); drawImage(); });
+}
+for (const b of document.querySelectorAll('#main-tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
+  const i = ['1', '2', '3', '4'].indexOf(e.key);
+  if (i >= 0) setTab(TABS[i]);
+});
+{
+  let t = new URLSearchParams(location.search).get('tab');
+  if (!t) try { t = localStorage.getItem('projekt.tab'); } catch {}
+  setTab(t || 'preview');
+}
+
+// ---- Lines tab: line pairs table (labels x cameras)
+let dragPairLine = null;
+function renderGroups() {
+  const el = $('groups-body');
+  if (state.tab !== 'lines') return; // rendered when the tab opens
+  if (!lastResults.length) {
+    el.innerHTML = '<p class="empty">No lines yet. Drag along a painted line in the image, or use <i>Auto-propose lines</i> in the Align tab.</p>';
+    return;
+  }
+  const cams = state.cams.filter((c) => c.visible);
+  const sel = state.selectedLine;
+  const only = $('grp-unpaired').checked;
+  const rows = lastResults.filter((r) => !only || r.pairs.length === 0 || r.label === sel?.label);
+  let html = '<table><thead><tr><th>Label</th>';
+  for (const c of cams) html += `<th class="cam" title="${esc(c.cam.name)}"><i style="background:${c.color}"></i>${esc(c.cam.name)}</th>`;
+  html += '<th title="Worst camera pair of this label">Check</th><th></th></tr></thead><tbody>';
+  for (const r of rows) {
+    const rowSel = state.selectedLabel === r.label ? ' class="sel"' : '';
+    html += `<tr data-label="${esc(r.label)}"${rowSel}><td class="gl-label" title="Click: use this label for the next line you draw">${esc(r.label)}</td>`;
+    for (const c of cams) {
+      const l = state.lines.find((x) => x.camera === c.cam.name && x.label === r.label);
+      if (l) html += `<td class="c"><button class="dot${l === sel ? ' sel' : ''}" draggable="true" data-cam="${esc(c.cam.name)}" style="background:${c.color}" title="${esc(r.label)} in ${esc(c.cam.name)}: click to open, drag onto another row to pair"></button></td>`;
+      else if (sel && sel.camera === c.cam.name && sel.label !== r.label) html += `<td class="c"><button class="plus" title="Move the selected line (${esc(sel.label)} in ${esc(sel.camera)}) into this row">＋</button></td>`;
+      else html += '<td class="c"></td>';
+    }
+    const worst = r.pairs.filter((p) => p.m).sort((a, b) => b.m.maxDist - a.m.maxDist)[0];
+    const chk = r.status === 'single' ? '<span class="na">1 camera</span>'
+      : worst ? `<span class="${r.status === 'pass' ? 'pass' : 'fail'}">${r.status === 'pass' ? '✓' : '✗'} ${fmt(worst.m.maxDist * 100, 0)} cm</span>` : '<span class="na">—</span>';
+    html += `<td>${chk}</td><td><button class="gl-del" title="Delete ${esc(r.label)} in every camera">🗑</button></td></tr>`;
+  }
+  html += '</tbody></table>';
+  if (!rows.length) html = '<p class="empty">Every line is paired with at least one other camera.</p>';
+  el.innerHTML = html;
+}
+function lineOfDot(btn) { const label = btn.closest('tr').dataset.label; return state.lines.find((l) => l.camera === btn.dataset.cam && l.label === label); }
+function openLine(l) {
+  const idx = state.cams.findIndex((c) => c.cam.name === l.camera);
+  if (idx >= 0 && idx !== state.activeCam) selectCam(idx);
+  selectLine(l);
+}
+$('grp-unpaired').addEventListener('change', renderGroups);
+$('groups-body').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-label]');
+  if (!tr) return;
+  const label = tr.dataset.label;
+  if (e.target.closest('.dot')) { const l = lineOfDot(e.target.closest('.dot')); if (l) openLine(l); }
+  else if (e.target.closest('.plus')) { const l = state.selectedLine; if (l) { pairLine(l, label); selectLine(l); } }
+  else if (e.target.closest('.gl-del')) {
+    const n = state.lines.filter((l) => l.label === label).length;
+    if (!confirm(`Delete ${label} (${n} line${n === 1 ? '' : 's'})?`)) return;
+    state.lines = state.lines.filter((l) => l.label !== label);
+    if (state.selectedLine && !state.lines.includes(state.selectedLine)) state.selectedLine = null;
+    onLinesChanged(true);
+  } else if (e.target.closest('.gl-label')) {
+    $('line-label').value = label; state.selectedLabel = label;
+    status(`Next line: ${label}. Drag along the paint in the image to mark it.`, 'ok');
+    updateResults(); drawImage(); requestRender();
+  }
+});
+$('groups-body').addEventListener('dragstart', (e) => {
+  const dot = e.target.closest('.dot');
+  dragPairLine = dot ? lineOfDot(dot) : null;
+  if (dragPairLine) { e.dataTransfer.setData('text/plain', dragPairLine.label); e.dataTransfer.effectAllowed = 'move'; }
+});
+$('groups-body').addEventListener('dragover', (e) => {
+  const tr = e.target.closest('tr[data-label]');
+  for (const x of $('groups-body').querySelectorAll('tr.drop')) if (x !== tr) x.classList.remove('drop');
+  if (tr && dragPairLine && tr.dataset.label !== dragPairLine.label) { e.preventDefault(); tr.classList.add('drop'); }
+});
+$('groups-body').addEventListener('dragend', () => { dragPairLine = null; for (const x of $('groups-body').querySelectorAll('tr.drop')) x.classList.remove('drop'); });
+$('groups-body').addEventListener('drop', (e) => {
+  const tr = e.target.closest('tr[data-label]'), l = dragPairLine;
+  dragPairLine = null;
+  if (!tr || !l) return;
+  e.preventDefault(); e.stopPropagation();
+  pairLine(l, tr.dataset.label);
+  openLine(l);
+});
 
 function setLayout(layout) {
   if (!['2d', '3d', 'split'].includes(layout)) return;
   state.settings.layout = layout;
+  if (state.tab in tabLayout) tabLayout[state.tab] = layout;
   document.querySelectorAll('.layout-switch [data-layout]').forEach((x) => x.classList.toggle('on', x.dataset.layout === layout));
   layoutPanes(); requestRender();
 }
@@ -1925,9 +2166,12 @@ $('file-input').addEventListener('change', (e) => { loadItems([...e.target.files
 $('folder-input').addEventListener('change', (e) => { loadItems([...e.target.files].map((f) => ({ name: f.webkitRelativePath || f.name, blob: f }))); e.target.value = ''; });
 $('btn-folder').addEventListener('click', (e) => { e.preventDefault(); e.stopPropagation(); $('folder-input').click(); });
 for (const t of [drop, document.body]) {
-  t.addEventListener('dragover', (e) => { e.preventDefault(); drop.classList.add('over'); });
+  // only files dragged in from outside (not a line dragged in the line pairs table)
+  const isFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files');
+  t.addEventListener('dragover', (e) => { if (!isFiles(e)) return; e.preventDefault(); drop.classList.add('over'); });
   t.addEventListener('dragleave', (e) => { if (e.target === drop || e.target === document.body) drop.classList.remove('over'); });
   t.addEventListener('drop', async (e) => {
+    if (!isFiles(e)) return;
     e.preventDefault(); e.stopPropagation(); drop.classList.remove('over');
     loadItems(await filesFromDataTransfer(e.dataTransfer));
   });

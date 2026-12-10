@@ -14,6 +14,12 @@
 <body>
 <header>
   <div class="brand"><span class="logo">◭</span> Projekt <span class="sub">camera → ground plane alignment check</span></div>
+  <nav id="main-tabs" class="main-tabs">
+    <button data-tab="preview" title="See the camera images on the ground and slide them over each other (key 1)">Preview</button>
+    <button data-tab="lines" title="Mark lines in the camera images and pair them across cameras (key 2)">Lines</button>
+    <button data-tab="align" title="Alignment of the paired lines, auto-calibration (key 3)">Align</button>
+    <button data-tab="settings" title="View, pass thresholds and line detection settings (key 4)">Settings</button>
+  </nav>
   <div class="actions">
     <span id="status"></span>
     <a class="btn" href="examples/projekt-starter-kit.zip" download title="Example images + calibration to edit and replace with your own">⬇ Starter kit</a>
@@ -68,42 +74,28 @@
       <div id="cam-list" class="cam-list"><p class="empty">No cameras yet.</p></div>
     </section>
 
-    <section>
-      <h2>4 · View</h2>
-      <div class="grid2">
-        <label>Blend
-          <select id="set-blend">
-            <option value="average">Average (feathered)</option>
-            <option value="tinted">Tinted per camera</option>
-            <option value="checker">Checkerboard</option>
-            <option value="nearest">Nearest camera</option>
-            <option value="difference">Difference A vs B</option>
-          </select>
-        </label>
-        <label>Checker size (m)<input id="set-checker" type="number" step="0.1" min="0.05" value="1"></label>
-        <label>A <select id="set-a"></select></label>
-        <label>B <select id="set-b"></select></label>
-        <label>Max range (m)<input id="set-range" type="number" step="1" min="1" value="15"></label>
-        <label>Ground z (m)<input id="set-ground" type="number" step="0.01" value="0"></label>
-        <label>2D “up” is
-          <select id="set-up"><option value="x">+X (vehicle forward)</option><option value="y">+Y (map north)</option></select>
-        </label>
-        <label>Grid (m)<input id="set-gridstep" type="number" step="0.5" min="0.1" value="1"></label>
-      </div>
-      <div class="checks">
-        <label><input id="set-grid" type="checkbox" checked> grid on ground</label>
-        <label><input id="set-imggrid" type="checkbox"> ground grid in images</label>
-        <label><input id="set-frustums" type="checkbox" checked> camera frustums</label>
-        <label><input id="set-labels" type="checkbox" checked> line labels</label>
-      </div>
-      <div class="grid2">
-        <label>Pass: angle ≤ (°)<input id="set-thr-angle" type="number" step="0.1" min="0" value="1"></label>
-        <label>Pass: offset ≤ (m)<input id="set-thr-dist" type="number" step="0.01" min="0" value="0.05"></label>
-      </div>
-    </section>
   </aside>
 
   <div id="work">
+    <div id="preview-bar" class="toolbar">
+      <label>Blend
+        <select id="set-blend">
+          <option value="average">Average (feathered)</option>
+          <option value="tinted">Tinted per camera</option>
+          <option value="checker">Checkerboard</option>
+          <option value="nearest">Nearest camera</option>
+          <option value="difference">Difference A vs B</option>
+          <option value="fade">Fade A ↔ B (slider)</option>
+        </select>
+      </label>
+      <label class="ab-only">A <select id="set-a"></select></label>
+      <button id="btn-swap-ab" class="ab-only" title="Swap A and B">⇄</button>
+      <label class="ab-only">B <select id="set-b"></select></label>
+      <span class="fade-only fade-tools" title="Slide from camera A to camera B where both see the ground">A <input id="set-fade" type="range" min="0" max="1" step="0.01" value="0.5"> B
+        <button id="btn-fade-play" title="Fade back and forth between A and B">▶ Play</button></span>
+      <label class="checker-only">Checker (m) <input id="set-checker" type="number" step="0.1" min="0.05" value="1"></label>
+      <span id="blend-hint" class="hint"></span>
+    </div>
     <div id="viewport">
       <canvas id="gl"></canvas>
       <canvas id="overlay"></canvas>
@@ -119,8 +111,7 @@
       <div id="busy" hidden>Rendering demo images…</div>
     </div>
 
-    <div id="bottom">
-      <div id="annot">
+    <div id="annot">
         <div class="annot-bar">
           <div id="cam-tabs" class="tabs"></div>
           <div class="view-tools">
@@ -128,6 +119,7 @@
               <button data-mode="raw" class="on">Raw</button><button data-mode="rect">Rectified</button>
             </div>
             <label class="snap" title="Snap lines you draw to the nearest light/dark edge (e.g. one side of a painted line)"><input id="img-snap" type="checkbox" checked> snap to edge</label>
+            <label class="snap" title="Draw the light/dark edges the line detector finds in this camera (yellow)"><input id="img-det" type="checkbox"> edges</label>
             <label id="rect-fov-wrap" hidden title="Field of view of the rectified view (fisheye cameras)">FOV <input id="rect-fov" type="number" value="120" min="20" max="170" step="5">°</label>
           </div>
           <div class="label-tools">
@@ -147,7 +139,15 @@
           <div id="img-hint">Drag along a painted ground line to add it; every drag adds the next line (it gets the label of another camera's line on the same paint, else a new one) · click a line to select it, then click another camera's dashed line to pair them · drag the selected line's end handles to adjust, Alt-drag to move · arrows nudge, Del deletes, Esc deselects · wheel zooms, right-drag pans, double-click fits · R: raw / rectified. Mark the <b>same label</b> in two or more cameras to compare them.</div>
         </div>
       </div>
-      <div id="results">
+    <div id="groups">
+      <div class="panel-head">
+        <h2>Line pairs</h2>
+        <label class="hint"><input id="grp-unpaired" type="checkbox"> only unpaired</label>
+      </div>
+      <p class="panel-hint">One row per label, one column per camera; a dot is that line in that camera. Click a dot to open it. With a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row: lines in the same row are compared.</p>
+      <div id="groups-body"></div>
+    </div>
+    <div id="results">
         <div class="results-head">
           <h2>Line alignment</h2>
           <div>
@@ -170,13 +170,49 @@
             <label><input id="opt-x" type="checkbox">x</label>
             <label><input id="opt-y" type="checkbox">y</label>
             <label><input id="opt-z" type="checkbox">z</label>
-            <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">match ≤ <input id="set-match-tol" type="number" value="0.4" min="0.05" step="0.05"> m</label>
+            <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">match ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m</label>
           </div>
           <div id="auto-msg" class="msg"></div>
         </div>
-        <div id="label-chips" class="chips"></div>
         <div id="results-body"><p class="empty">Mark the same ground line in two or more cameras to compare where they project.</p></div>
       </div>
+    <div id="settings-panel">
+      <section>
+        <h2>View</h2>
+        <div class="grid2">
+          <label>Max range (m)<input id="set-range" type="number" step="1" min="1" value="15"></label>
+          <label>Ground z (m)<input id="set-ground" type="number" step="0.01" value="0"></label>
+          <label>2D “up” is
+            <select id="set-up"><option value="x">+X (vehicle forward)</option><option value="y">+Y (map north)</option></select>
+          </label>
+          <label>Grid (m)<input id="set-gridstep" type="number" step="0.5" min="0.1" value="1"></label>
+        </div>
+        <div class="checks">
+          <label><input id="set-grid" type="checkbox" checked> grid on ground</label>
+          <label><input id="set-imggrid" type="checkbox"> ground grid in images</label>
+          <label><input id="set-frustums" type="checkbox" checked> camera frustums</label>
+          <label><input id="set-labels" type="checkbox" checked> line labels</label>
+        </div>
+      </section>
+      <section>
+        <h2>Alignment check</h2>
+        <div class="grid2">
+          <label>Pass: angle ≤ (°)<input id="set-thr-angle" type="number" step="0.1" min="0" value="1"></label>
+          <label>Pass: offset ≤ (m)<input id="set-thr-dist" type="number" step="0.01" min="0" value="0.05"></label>
+        </div>
+      </section>
+      <section>
+        <h2>Line detection <span class="hint">· used by auto-propose, auto-align and snapping; the image shows what is detected</span></h2>
+        <div class="grid2" id="det-settings"></div>
+        <div class="row"><button id="btn-det-reset">Reset to defaults</button><span id="det-count" class="hint"></span></div>
+      </section>
+      <section>
+        <h2>Line matching</h2>
+        <div class="grid2">
+          <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">Match distance ≤ (m)<input id="set-match-tol2" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"></label>
+          <label title="Largest angle between two cameras' copies of a line to pair them (auto-propose)">Match angle ≤ (°)<input id="det-angTol" type="number" value="4" min="0.5" step="0.5"></label>
+        </div>
+      </section>
     </div>
   </div>
 </main>
@@ -191,12 +227,12 @@
   </div>
   <ol>
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
-    <li><b>Look</b> at the 2D bird's-eye view and the 3D view. <i>Tinted</i> or <i>Difference A vs B</i> blending makes ghosting obvious: doubled lines mean misalignment.
+    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment.
       <div class="figs">
         <figure><img src="img/help/bev_before.webp" alt="Bird's-eye view with a misaligned camera" loading="lazy"><figcaption>Demo, bird's-eye view (tinted): the left camera (green) is off by 1.5° yaw and 1° pitch, so its lines and the checkerboard appear doubled.</figcaption></figure>
         <figure><img src="img/help/bev_after.webp" alt="Bird's-eye view after calibration" loading="lazy"><figcaption>The same view after auto-calibration: every line and the checkerboard line up.</figcaption></figure>
       </div></li>
-    <li><b>Measure</b>: in the image panel, drag along a ground line and give it a label. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.
+    <li><b>Measure</b> (<b>Lines</b> tab, key <kbd>2</kbd>): in the camera image, drag along a ground line. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.
       <div class="figs one"><figure><img src="img/help/compare.svg" alt="Comparing a line marked in two cameras" loading="lazy"><figcaption>The same line (label L1) marked in two images is projected onto the ground; the table reports the angle and offset between the copies.</figcaption></figure></div></li>
     <li><b>Faster marking</b>: <i>Auto-propose lines</i> finds straight light/dark edges (each side of a painted line is its own edge) in each camera's own ground projection, refines them to sub-pixel accuracy in the original image, and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the nearest edge as each camera sees it (the same side of the paint in every camera). Switch <i>Raw / Rectified</i> (or press <kbd>R</kbd>) to mark lines in an undistorted view.
       <div class="figs">
@@ -206,9 +242,11 @@
         <figure><img src="img/help/rect.webp" alt="Rectified image" loading="lazy"><figcaption><i>Rectified</i>: distortion removed, straight lines stay straight and far ground is larger.</figcaption></figure>
       </div></li>
     <li><b>Edit lines</b>: lines you draw in the image snap to the nearest light/dark edge (<i>snap to edge</i>). Click a line to select it, in the image or in the 2D/3D view, or click its row in the table; a small bar lets you rename it, snap it, delete it, or <b>pair</b> it. <b>Pairing</b> (giving lines in different cameras the same label) can be done three ways: the bar lists the closest lines of other cameras (<i>L3 · 12 cm</i>), one click pairs; or, with a line selected, click another camera's dashed line in the image; or select a line in the 2D/3D view and Shift-click another camera's line there. <i>Unpair</i> gives a line a label of its own again. Clicking a dashed line with nothing selected makes its label the one for your next drag. Each drag adds one new line, so you can mark several lines in a row. Its label is picked for you: the label of a line another camera already has on the same stretch of paint (within <i>match ≤</i>), else the next free one. To give a line a specific label, type it in <i>Line label</i> or click a label chip first; a line with that label in the same camera is then replaced. Drag the selected line's end handles to adjust it, Alt-drag to move it, arrow keys nudge it (Shift: ×10), <kbd>Del</kbd> deletes, <kbd>Esc</kbd> deselects.</li>
+    <li><b>Pair lines</b> in the <i>Line pairs</i> table of the Lines tab: one row per label, one column per camera, a dot per marked line. Click a dot to open that line; with a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row. <i>only unpaired</i> lists the lines that no other camera has yet.</li>
     <li><b>Show / hide cameras</b> with the boxes in the camera list (<i>all cameras</i> toggles every one; Alt-click shows only that camera). Lines of hidden cameras are kept but not drawn, compared, or used for auto-calibration.</li>
-    <li><b>Auto-calibrate</b>: lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.
+    <li><b>Auto-calibrate</b> (<b>Align</b> tab, key <kbd>3</kbd>, with the full table of camera pairs; double-click a row to open it in the Lines tab): lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.
       <div class="figs one"><figure><img src="img/help/autocal.svg" alt="Auto-calibration with locked cameras" loading="lazy"></figure></div></li>
+    <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>4</kbd>): the camera image there shows the edges the detector finds (yellow) and updates as you change contrast, length, range and the other parameters. View options and the pass thresholds are there too.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
 

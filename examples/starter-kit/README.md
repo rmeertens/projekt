@@ -18,7 +18,7 @@ Drag the **zip file** (or the unzipped folder) onto https://projekt.meertens.dev
 
 The `left` camera is deliberately **off by 1.5° yaw and 1° pitch**: its lines don't line up with the other cameras. Open *Cameras → left → Adjust*, set **yaw −1.5** and **pitch 1**, and every row turns green. Then *Download calibration* gives you the corrected file.
 
-Or let the tool find it: click the 🔒 of every camera except `left` (those are the ones you trust), then *Auto-calibrate* (uses the lines in `lines.json`) or *Auto-align ⟳* (finds the painted lines itself). *Undo* puts it back.
+Or let the tool find it: click the 🔒 of every camera except `left` (those are the ones you trust), then, in the *Align* tab, *Auto-calibrate* (uses the lines in `lines.json`) or *Auto-align ⟳* (finds the painted lines itself). *Undo* puts it back.
 
 ## 2. Use your own rig
 
@@ -60,7 +60,7 @@ Or let the tool find it: click the 🔒 of every camera except `left` (those are
 
 Not sure which convention your data uses? `reference/all_formats.json` describes **one** camera in all of them. Load it in the app and all seven frustums land on top of each other, then copy the entry whose form matches what you have.
 
-**Quick sanity check**: switch on *ground grid in images* (View section). The grid lines must lie flat on the road in every image. If they are upside down, mirrored or pointing at the sky, the camera frame or the extrinsics type is wrong.
+**Quick sanity check**: switch on *ground grid in images* (Settings tab). The grid lines must lie flat on the road in every image. If they are upside down, mirrored or pointing at the sky, the camera frame or the extrinsics type is wrong.
 
 ## 3. Share it
 
