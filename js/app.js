@@ -27,6 +27,7 @@ const state = {
   activeCam: 0,
   hover: null,
   drawMode: false,
+  autoLabel: 'L1', // the label the app put in the "Line label" field itself
   bevDraw: null,
   pendingLocked: null,
   calibRootText: '',
@@ -1223,14 +1224,26 @@ imgCanvas.addEventListener('pointerup', () => {
       const c = activeEntry(), v = viewCam(c);
       const a = viewToRaw(c, v, d.a), b = viewToRaw(c, v, d.b);
       if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) {
-        const label = $('line-label').value.trim() || nextLabel();
-        $('line-label').value = label;
+        // One drag = one new line; the label field then moves on to the next free label,
+        // so the next drag adds another line instead of replacing this one. A label typed
+        // or picked by hand is used as given (and replaces that label's line here).
+        const field = $('line-label').value.trim();
+        const auto = !field || field === state.autoLabel;
+        const line = { camera: c.cam.name, label: field || nextLabel(), a: a.map((val) => +val.toFixed(2)), b: b.map((val) => +val.toFixed(2)) };
+        let warn = '';
+        if (state.settings.snap && !snapLineInImage(c, line)) warn = ' · no light/dark edge nearby, kept as drawn';
+        // automatic label: reuse the label of another camera's line on the same stretch of
+        // ground, so marking the same paint in a second camera pairs them up by itself
+        const match = auto ? labelNear(c, line) : null;
+        if (match) line.label = match;
+        else if (auto) line.label = nextLabel();
         // one segment per (camera, label): replace an existing one
-        state.lines = state.lines.filter((l) => !(l.camera === c.cam.name && l.label === label));
-        const line = { camera: c.cam.name, label, a: a.map((val) => +val.toFixed(2)), b: b.map((val) => +val.toFixed(2)) };
+        const replaced = state.lines.some((l) => l.camera === c.cam.name && l.label === line.label);
+        state.lines = state.lines.filter((l) => !(l.camera === c.cam.name && l.label === line.label));
         state.lines.push(line);
-        if (state.settings.snap && !snapLineInImage(c, line)) status(`${label}: no light/dark edge near the drawn line in ${c.cam.name}; kept as drawn.`, 'warn');
-        selectLine(line);
+        state.selectedLine = null; state.selectedLabel = line.label;
+        suggestLabel();
+        status(`${line.label} ${replaced ? 'replaced' : 'added'} in ${c.cam.name}${match ? ' (same line as in ' + state.lines.filter((l) => l.label === match && l !== line).map((l) => l.camera).join(', ') + ')' : ''}${warn} · click a line to edit it`, warn ? 'warn' : 'ok');
         onLinesChanged(true);
       }
     } else {
@@ -1375,6 +1388,45 @@ window.addEventListener('keydown', (e) => {
   } else if ((e.key === 'r' || e.key === 'R') && !e.altKey) setImgMode(state.settings.imgMode === 'rect' ? 'raw' : 'rect');
 });
 
+// put the next free label in the "Line label" field (remembered as automatic, so the
+// next drag may still take a matching label from another camera instead)
+function suggestLabel() { state.autoLabel = nextLabel(); $('line-label').value = state.autoLabel; }
+
+// label of a line in another camera (not yet marked in camera c) that lies on the same
+// stretch of ground as `line`: nearly parallel, overlapping, within the match tolerance
+function labelNear(c, line) {
+  const G = groundSeg(line);
+  if (!G) return null;
+  const [A, B] = G, len = Math.hypot(B[0] - A[0], B[1] - A[1]);
+  if (len < 0.05) return null;
+  const u = [(B[0] - A[0]) / len, (B[1] - A[1]) / len];
+  const here = new Set(state.lines.filter((l) => l.camera === c.cam.name).map((l) => l.label));
+  const along = (P) => (P[0] - A[0]) * u[0] + (P[1] - A[1]) * u[1];
+  const across = (P) => Math.abs((P[0] - A[0]) * u[1] - (P[1] - A[1]) * u[0]);
+  let best = null;
+  for (const l of shownLines()) {
+    if (l.camera === c.cam.name || here.has(l.label)) continue;
+    const S = groundSeg(l);
+    if (!S) continue;
+    const sl = Math.hypot(S[1][0] - S[0][0], S[1][1] - S[0][1]);
+    if (sl < 0.05) continue;
+    const cos = Math.abs(((S[1][0] - S[0][0]) * u[0] + (S[1][1] - S[0][1]) * u[1]) / sl);
+    if (cos < Math.cos(10 * Math.PI / 180)) continue;
+    const t0 = Math.min(along(S[0]), along(S[1])), t1 = Math.max(along(S[0]), along(S[1]));
+    const o0 = Math.max(0, t0), o1 = Math.min(len, t1);
+    if (o1 - o0 < 0.3 * Math.min(len, sl)) continue; // must overlap
+    // distance between the two lines over their common part
+    const P = (t) => [A[0] + u[0] * t, A[1] + u[1] * t];
+    const dist = (t) => {
+      const Q = P(t), sx = S[1][0] - S[0][0], sy = S[1][1] - S[0][1];
+      return Math.abs((Q[0] - S[0][0]) * sy - (Q[1] - S[0][1]) * sx) / sl;
+    };
+    const d = (dist(o0) + dist(o1)) / 2;
+    if (d <= state.settings.matchTol && (!best || d < best.d)) best = { label: l.label, d };
+  }
+  return best?.label || null;
+}
+
 function nextLabel() {
   const used = new Set(state.lines.map((l) => l.label));
   let n = 1;
@@ -1383,7 +1435,11 @@ function nextLabel() {
 }
 
 function onLinesChanged(full) {
-  if (full) { saveLines(); renderTabs(); }
+  if (full) {
+    saveLines(); renderTabs();
+    // keep an automatic label suggestion free (e.g. after loading lines that use it)
+    if ($('line-label').value.trim() === state.autoLabel && state.lines.some((l) => l.label === state.autoLabel)) suggestLabel();
+  }
   updateResults();
   drawImage();
   requestRender();
@@ -1667,7 +1723,7 @@ function linesFromGround(A, B) {
   state.lines = state.lines.filter((l) => !(l.label === label && made.some((m) => m.camera === l.camera)));
   state.lines.push(...made);
   state.selectedLabel = label;
-  $('line-label').value = nextLabel();
+  suggestLabel();
   status(`${label}: ${made.map((m) => m.camera).join(', ')}${noPaint.length ? ` · no edge found in ${noPaint.join(', ')}` : ''}`, 'ok');
   onLinesChanged(true);
 }
@@ -1850,7 +1906,7 @@ $('btn-dl-calib2').addEventListener('click', downloadCalibration);
 $('btn-bake').addEventListener('click', bakeAdjustments);
 $('btn-reset-all').addEventListener('click', resetAll);
 $('btn-save-lines').addEventListener('click', () => download('ground_lines.json', { lines: state.lines }));
-$('btn-newlabel').addEventListener('click', () => { const l = nextLabel(); $('line-label').value = l; state.selectedLabel = l; state.selectedLine = null; updateResults(); drawImage(); requestRender(); });
+$('btn-newlabel').addEventListener('click', () => { suggestLabel(); state.selectedLabel = state.autoLabel; state.selectedLine = null; updateResults(); drawImage(); requestRender(); });
 $('btn-clearcam').addEventListener('click', () => {
   const c = activeEntry();
   if (!c) return;
