@@ -26,6 +26,7 @@ const state = {
   frames: [implicitFrame()], // sequence: [{name, R, t, images}] rig -> world poses (see camera.js); one implicit frame without
   frame: 0, // current frame
   cmpFrame: -1, // frame compared with the current one in the preview (-1: none)
+  cmpCalib: false, // preview compares the initial calibration (no adjustments) with the adjusted one
   selectedLabel: null,
   selectedLine: null,
   multiSel: new Set(), // several lines selected with the Select tool's box
@@ -39,7 +40,7 @@ const state = {
   calibRootText: '',
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, up: 'x', gridStep: 1,
-    grid: true, imgGrid: false, frustums: true, labels: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
+    grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
     imgMode: 'raw', rectFov: 160, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
@@ -277,7 +278,7 @@ function rebuildFrustums() {
     pg.setAttribute('position', new THREE.Float32BufferAttribute(path, 3));
     frustumObj.add(new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 })));
     state.frames.forEach((f, k) => {
-      const cur = k === state.frame, cmp = k === state.cmpFrame && comparing();
+      const cur = k === state.frame, cmp = k === state.cmpFrame && cmpFrames();
       const m = new THREE.Mesh(new THREE.SphereGeometry(L * (cur ? 0.14 : 0.08), 12, 8), new THREE.MeshBasicMaterial({ color: cur ? 0xffffff : cmp ? 0xffca3a : 0x8b96a8 }));
       m.position.set(f.t[0], f.t[1], g);
       frustumObj.add(m);
@@ -286,24 +287,37 @@ function rebuildFrustums() {
   requestRender();
 }
 
-// what the ground shader projects: the cameras in the current frame, and when comparing
-// frames, the shown cameras in the current frame (group 0) and in the compared frame (group 1)
+// what the ground shader projects: the cameras in the current frame, and when comparing,
+// the shown cameras twice: group 0 (A) and group 1 (B), blended per group. Frames: the
+// current frame vs the compared one. Calibration: as loaded (no adjustments) vs adjusted.
+const MAX_INST = Math.min(14, renderer.capabilities.maxTextures || 16); // (uniforms: ~14 vec4 each)
+function initialCam(cam) {
+  const c0 = { ...cam, nudge: Object.fromEntries(Object.keys(cam.nudge).map((k) => [k, 0])), intrNudge: Object.fromEntries(Object.keys(cam.intrNudge).map((k) => [k, 0])) };
+  applyNudge(c0);
+  return c0;
+}
 function groundInstances() {
   if (!comparing()) return state.cams.map((c) => ({ cam: c.cam, texture: c.texture, color: c.color, visible: c.visible, group: 0 }));
   const shown = state.cams.filter((c) => c.visible);
+  const half = Math.floor(MAX_INST / 2);
+  if (!cmpFrames()) { // calibration
+    const a = shown.map((c) => ({ cam: initialCam(c.cam), texture: c.texture, color: c.color, visible: true, group: 0 }));
+    const b = shown.map((c) => ({ cam: c.cam, texture: c.texture, color: c.color, visible: true, group: 1 }));
+    return [...a.slice(0, half), ...b.slice(0, half)];
+  }
   const a = shown.map((c) => ({ cam: c.cam, texture: c.texture, color: c.color, visible: true, group: 0 }));
   const b = shown.map((c) => {
     const key = c.frameKeys?.[state.cmpFrame];
     return { cam: camAt(c, state.cmpFrame), texture: key ? textureFor(key) : null, color: c.color, visible: true, group: 1 };
   });
-  const half = Math.floor(MAX_CAMS / 2);
   return [...a.slice(0, half), ...b.slice(0, half)];
 }
-const comparing = () => state.cmpFrame >= 0 && state.cmpFrame !== state.frame && state.cmpFrame < state.frames.length;
+const cmpFrames = () => state.cmpFrame >= 0 && state.cmpFrame !== state.frame && state.cmpFrame < state.frames.length;
+const comparing = () => cmpFrames() || state.cmpCalib;
 
 function refreshMaterial() {
   const inst = groundInstances();
-  const n = Math.min(inst.length, MAX_CAMS);
+  const n = Math.min(inst.length, comparing() ? MAX_INST : MAX_CAMS);
   const needed = n === 0 ? 'basic' : `shader${n}`;
   if (groundMat.userData.kind !== needed) {
     groundMat.dispose();
@@ -438,7 +452,8 @@ function drawOverlay(rects, dpr) {
     ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
     // projected ground lines
     const labelPos = {};
-    for (const l of shownLines()) {
+    const hideLines = state.tab === 'preview' && !state.settings.previewLines; // Preview's "Lines" toggle
+    for (const l of hideLines ? [] : shownLines()) {
       const c = camByName(l.camera);
       if (!c) continue;
       const seg = groundSeg(l);
@@ -467,7 +482,7 @@ function drawOverlay(rects, dpr) {
       if (multiFrame() && state.settings.frustums) state.frames.forEach((f, i) => {
         if (i === state.frame) return;
         const p = projPt([f.t[0], f.t[1], state.settings.groundZ], cam, r);
-        if (p) tag(ctx, f.name, p[0], p[1] + 14, i === state.cmpFrame && comparing() ? '#ffca3a' : '#8b96a8', '#0b0d12aa');
+        if (p) tag(ctx, f.name, p[0], p[1] + 14, i === state.cmpFrame && cmpFrames() ? '#ffca3a' : '#8b96a8', '#0b0d12aa');
       });
     }
     // line being drawn on the bird's-eye view
@@ -721,8 +736,9 @@ function renderFrameUI() {
   }
   const cmp = $('set-cmp-frame');
   if (cmp) {
-    cmp.innerHTML = `<option value="-1">—</option>` + state.frames.map((f, i) => (i === state.frame ? '' : `<option value="${i}" ${i === state.cmpFrame ? 'selected' : ''}>${esc(f.name)}</option>`)).join('');
-    $('frame-cmp').hidden = !on;
+    cmp.innerHTML = `<option value="-1">—</option><option value="calib" ${state.cmpCalib ? 'selected' : ''}>initial calibration</option>`
+      + (on ? `<optgroup label="another frame">${state.frames.map((f, i) => (i === state.frame ? '' : `<option value="${i}" ${i === state.cmpFrame && !state.cmpCalib ? 'selected' : ''}>frame ${esc(f.name)}</option>`)).join('')}</optgroup>` : '');
+    $('frame-cmp').hidden = !state.cams.length;
   }
   $('preview-bar')?.classList.toggle('cmp', comparing());
 }
@@ -731,10 +747,12 @@ for (const el of document.querySelectorAll('.frame-nav')) {
   el.querySelector('.fn-next').addEventListener('click', () => setFrame(state.frame + 1));
   el.querySelector('select').addEventListener('change', (e) => { setFrame(+e.target.value); e.target.blur(); });
 }
+// "Compare": nothing, the initial calibration, or another frame of the sequence
 $('set-cmp-frame')?.addEventListener('change', (e) => {
-  const k = +e.target.value;
-  // comparing frames is about the A/B modes: switch to fade unless one is chosen already
-  if (k >= 0 && !['fade', 'difference'].includes(state.settings.blend)) { state.settings.blend = 'fade'; $('set-blend').value = 'fade'; }
+  const v = e.target.value, calib = v === 'calib', k = calib ? -1 : +v;
+  // comparing is about the A/B modes: switch to fade unless one is chosen already
+  if ((calib || k >= 0) && !['fade', 'difference'].includes(state.settings.blend)) { state.settings.blend = 'fade'; $('set-blend').value = 'fade'; }
+  state.cmpCalib = calib;
   setCmpFrame(k);
   e.target.blur();
 });
@@ -905,7 +923,7 @@ function saveLines() { try { localStorage.setItem('projekt.lines', JSON.stringif
 // view settings that can travel in a bundle or in URL parameters
 const SETTING_INPUTS = {
   blend: 'set-blend', maxRange: 'set-range', groundZ: 'set-ground', up: 'set-up', gridStep: 'set-gridstep', checker: 'set-checker',
-  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
+  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', previewLines: 'set-pv-lines', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
 };
 function applySettings(s) {
   for (const [k, id] of Object.entries(SETTING_INPUTS)) {
@@ -1102,7 +1120,7 @@ function onCameraMoved() {
   updateResults();
   drawImage();
   clearTimeout(movedTimer);
-  movedTimer = setTimeout(updateCamBadges, 80);
+  movedTimer = setTimeout(() => { updateCamBadges(); if (state.cmpCalib) updateBlendUI(); }, 80);
 }
 
 function renderAbSelects() {
@@ -2524,6 +2542,7 @@ bindSetting('set-grid', 'grid', (v) => v, rebuildGround);
 bindSetting('set-imggrid', 'imgGrid', (v) => v, drawImage);
 bindSetting('set-frustums', 'frustums', (v) => v, rebuildFrustums);
 bindSetting('set-labels', 'labels', (v) => v, requestRender);
+bindSetting('set-pv-lines', 'previewLines', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
 // the match tolerance has an input in the Align tab and one in Settings: keep them in step
@@ -2629,7 +2648,13 @@ function updateBlendUI() {
   bar.classList.toggle('fade', m === 'fade');
   bar.classList.toggle('checker', m === 'checker');
   $('blend-hint').textContent = BLEND_HINTS[m] || '';
-  if (comparing()) {
+  if (state.cmpCalib && !cmpFrames()) {
+    const moved = state.cams.filter((c) => c.visible && isNudged(c.cam)).map((c) => c.cam.name);
+    $('blend-hint').textContent = (m === 'fade' ? 'Slide from the initial calibration (A, as loaded) to the adjusted one (B), all shown cameras: paint that is doubled in A and comes together in B is what the adjustment fixed.'
+      : m === 'difference' ? 'Initial vs adjusted calibration: red only with the initial one, cyan only with the adjusted one, grey where they agree.'
+      : 'Initial and adjusted calibration together. Pick Fade or Difference to compare them.')
+      + (moved.length ? ` Adjusted: ${moved.length > 4 ? moved.slice(0, 4).join(', ') + ` +${moved.length - 4}` : moved.join(', ')}.` : ' No shown camera is adjusted yet, so both are the same.');
+  } else if (comparing()) {
     const a = state.frames[state.frame].name, b = state.frames[state.cmpFrame].name;
     $('blend-hint').textContent = m === 'fade' ? `Slide from frame ${a} (A) to frame ${b} (B), all shown cameras: with good calibration and odometry the ground stands still.`
       : m === 'difference' ? `Frame ${a} vs frame ${b}: red only in ${a}, cyan only in ${b}, grey where they agree.`
@@ -2714,6 +2739,7 @@ window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
   if ((e.key === 'f' || e.key === 'F') && state.tab !== 'settings') { fsEl ? exitFull() : enterFull(); e.preventDefault(); }
   else if (e.key === 'Escape' && fsEl) exitFull();
+  else if ((e.key === 'l' || e.key === 'L') && state.tab === 'preview') { const el = $('set-pv-lines'); el.checked = !el.checked; el.dispatchEvent(new Event('change')); }
 });
 
 // ---- main tabs
@@ -3100,7 +3126,7 @@ async function loadDemo({ sequence = false } = {}) {
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
   const demo = await buildDemo({ sequence });
-  state.frame = 0; state.cmpFrame = -1;
+  state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false;
   state.images.clear();
   state.assign = {};
   for (const [name, canvas] of Object.entries(demo.images)) state.images.set(name, { name, source: canvas, width: canvas.width, height: canvas.height });
@@ -3171,7 +3197,7 @@ async function loadDemoById(id) {
     + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
   $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
   try {
-    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1;
+    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false;
     state.activeCam = 0; state.pendingLocked = null;
     await loadFromUrl(`examples/datasets/${d.dir}/calibration.json`);
     applySettings({ blend: 'average', ...d.settings });
@@ -3233,7 +3259,8 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 // debugging handle
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
-  viewCam, rawToView, setTool,
+  viewCam, rawToView, setTool, groundKind: () => groundMat.userData.kind,
+  setNudge: (i, n) => { Object.assign(state.cams[i].cam.nudge, n); applyNudge(state.cams[i].cam); onCameraMoved(); renderCamList(); },
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
   // test helpers

@@ -83,7 +83,7 @@
   <div id="work">
     <div id="preview-bar" class="toolbar">
       <span class="frame-nav" hidden title="Frame of the sequence (vehicle pose from odometry + that moment's images). Keys [ and ]"><button class="fn-prev" title="Previous frame ([)">◀</button><select aria-label="Frame"></select><button class="fn-next" title="Next frame (])">▶</button><span class="fn-count"></span></span>
-      <label id="frame-cmp" hidden title="Compare the current frame with another frame of the sequence: the A/B modes (fade, difference) then compare the two frames, all shown cameras together">vs frame <select id="set-cmp-frame"></select></label>
+      <label id="frame-cmp" hidden title="Compare two versions of the ground image, all shown cameras together: the initial calibration (as loaded, without your adjustments) with the adjusted one, or the current frame with another frame of the sequence. The A/B modes (fade, difference) then compare the two">Compare <select id="set-cmp-frame"></select></label>
       <label>Blend
         <select id="set-blend">
           <option value="average">Average (feathered)</option>
@@ -100,6 +100,7 @@
       <span class="fade-only fade-tools" title="Slide from camera A to camera B where both see the ground">A <input id="set-fade" type="range" min="0" max="1" step="0.01" value="0.5"> B
         <button id="btn-fade-play" title="Fade back and forth between A and B">▶ Play</button></span>
       <label class="checker-only">Checker (m) <input id="set-checker" type="number" step="0.1" min="0.05" value="1"></label>
+      <label class="pv-lines" title="Show the marked lines on the 2D and 3D views (L)"><input id="set-pv-lines" type="checkbox" checked> Lines</label>
       <span id="blend-hint" class="hint"></span>
     </div>
     <div id="viewport">
@@ -215,7 +216,7 @@
           <div class="cal-step">
             <div class="cal-num">3</div>
             <div class="cal-body">
-              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>Fade A ↔ B</i>). Keep it with <i>Download calibration</i> in the camera list.
+              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>Fade A ↔ B</i>, or <i>Compare → initial calibration</i> for before / after). Keep it with <i>Download calibration</i> in the camera list.
               <details class="cal-more">
                 <summary>Only find lines, without moving cameras</summary>
                 <div class="row">
@@ -277,7 +278,7 @@
   </div>
   <ol>
     <li><b>Load</b> your images and a calibration JSON (format below), or open one under <i>Demos</i>: the synthetic surround view (its left camera is deliberately off by 1.5° yaw and 1° pitch), the synthetic sequence, or excerpts of the open datasets nuScenes, Argoverse 2 and KITTI (several cameras, several frames with odometry, the calibration as published; non-commercial licenses, see the note in the Data panel).</li>
-    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <b>⛶</b> next to a view's title (or <kbd>F</kbd>) shows it full screen; <kbd>Esc</kbd> leaves. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment.
+    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <b>⛶</b> next to a view's title (or <kbd>F</kbd>) shows it full screen; <kbd>Esc</kbd> leaves. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment. <i>Compare → initial calibration</i> puts the calibration as loaded (A) against your adjusted one (B), all shown cameras at once: <i>Fade</i> slides from before to after, <i>Difference</i> shows red where only the initial one puts paint and cyan where only the adjusted one does. The <i>Lines</i> checkbox (or <kbd>L</kbd>) shows or hides the marked lines on the Preview's views, so you can judge the images alone.
       <div class="figs">
         <figure><img src="img/help/bev_before.webp" alt="Bird's-eye view with a misaligned camera" loading="lazy"><figcaption>Demo, bird's-eye view (tinted): the left camera (green) is off by 1.5° yaw and 1° pitch, so its lines and the checkerboard appear doubled.</figcaption></figure>
         <figure><img src="img/help/bev_after.webp" alt="Bird's-eye view after calibration" loading="lazy"><figcaption>The same view after auto-calibration: every line and the checkerboard line up.</figcaption></figure>
@@ -301,7 +302,7 @@
         <li><i>Auto-align ⟳</i> needs <b>no lines</b>: it finds the painted lines in every camera, pairs those seen by two cameras (<i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (40 → 20 → 10 cm by default), since wrong pairs drop out once the cameras are closer. Raise the first-round distance if your cameras are far off.</li>
       </ul>
       Both write the result into the cameras' adjustment sliders; <i>Undo calibration</i> puts them back. <i>Only find lines</i> (Auto-propose) adds the auto lines without moving any camera, so you can check them first. Double-click a row of the table to open that line in the Lines tab.</li>
-    <li><b>Sequences</b>: shots taken while driving, each with the vehicle pose from odometry (a <code>frames</code> list in the calibration, see below; try the <i>demo sequence</i> in the Data panel). Step through the frames with ◀ ▶ or <kbd>[</kbd> <kbd>]</kbd>; the views move along with the vehicle and the white path shows where it went. In the Preview tab, <i>vs frame</i> compares the current frame with another one: <i>Fade</i> slides between the two surround views (with a good calibration and odometry the paint stands still), <i>Difference</i> colours what moved. Lines are marked per camera <i>and</i> frame; the same paint marked in another frame (even by the same camera) is shown dashed and pairs like a line of another camera, and Auto-propose, Auto-calibrate and Auto-align use every frame.</li>
+    <li><b>Sequences</b>: shots taken while driving, each with the vehicle pose from odometry (a <code>frames</code> list in the calibration, see below; try the <i>demo sequence</i> in the Data panel). Step through the frames with ◀ ▶ or <kbd>[</kbd> <kbd>]</kbd>; the views move along with the vehicle and the white path shows where it went. In the Preview tab, <i>Compare → frame …</i> compares the current frame with another one: <i>Fade</i> slides between the two surround views (with a good calibration and odometry the paint stands still), <i>Difference</i> colours what moved. Lines are marked per camera <i>and</i> frame; the same paint marked in another frame (even by the same camera) is shown dashed and pairs like a line of another camera, and Auto-propose, Auto-calibrate and Auto-align use every frame.</li>
     <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>4</kbd>): the camera image there shows the edges the detector finds (yellow) and updates while you drag the sliders for contrast, length, range and the other parameters (or type a value next to them). <i>Method</i> picks how straight edges are found: the oriented <i>Hough transform</i> (default; best at long, faint and dashed lines), <i>region growing</i> (LSD-style; fewest false lines from texture), <i>edge chains</i> (EDLines-style; fastest, follows each edge exactly) or <i>RANSAC</i>. <i>Paint stripes only</i> keeps only edges that have the other side of a painted stripe next to them, which drops shadows, kerbs and car outlines; the count next to <i>Reset to defaults</i> shows how many lines a camera gives and how long the search took. View options and the pass thresholds are there too.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>

@@ -129,7 +129,7 @@ body.tab-settings #img-canvas { cursor: grab; }
 .frame-nav .fn-count { margin-left: 3px; font-size: 11px; white-space: nowrap; }
 .annot-frames { padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--line); }
 #preview-bar.cmp.ab .ab-only:not(.fade-tools) { display: none; }
-#frame-cmp select { max-width: 120px; }
+#frame-cmp select { max-width: 160px; }
 #viewport { position: relative; min-height: 200px; background: #0b0d12; overflow: hidden; }
 body.tab-lines #viewport { border-left: 1px solid var(--line); }
 #gl, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
