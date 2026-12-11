@@ -40,22 +40,23 @@ const state = {
   tab: 'preview',
 };
 
-// line detection parameters: [key, label, default, step, help, min, max]
+// line detection parameters. min/max bound typed values; the slider spans smin..smax
+// (log: logarithmic slider, for values that matter by their ratio)
 const DET_FIELDS = [
-  ['cell', 'Ground cell (m)', 0.05, 0.01, 'Edges are searched in a bird\'s-eye raster of each camera with cells of this size. Smaller: finer but slower and noisier.', 0.02, 0.25],
-  ['range', 'Search range (m)', 14, 1, 'Only ground within this distance of each camera is searched (also limited by Max range).', 2, 80],
-  ['minPx', 'Min. image pixels per cell', 0.5, 0.1, 'Ground cells covered by fewer image pixels than this (far away, too blurry) are skipped.', 0.05, 20],
-  ['minThr', 'Min. edge contrast', 0.02, 0.005, 'Weakest light/dark step (in 0–1 brightness) that counts as an edge. Raise it to ignore faint texture.', 0.002, 0.5],
-  ['minLen', 'Min. line length (m)', 1.0, 0.1, 'Shorter straight edges are ignored.', 0.2, 20],
-  ['maxGap', 'Max. gap in a line (m)', 0.3, 0.05, 'Gaps up to this length (worn paint, dashes) are bridged within one line.', 0, 5],
-  ['maxRms', 'Max. straightness error (m)', 0.04, 0.005, 'Largest RMS distance of the edge points from the fitted straight line.', 0.005, 0.5],
-  ['maxLines', 'Max. lines per camera', 80, 5, 'At most this many lines are kept per camera (strongest first).', 1, 500],
-  ['searchM', 'Refine search (± m)', 0.08, 0.01, 'How far across a line the sub-pixel refinement in the original image looks for the edge. Also used when snapping.', 0.01, 0.5],
-  ['refine', 'Refine in the original image', true, 0, 'Move detected lines onto the exact edge in the camera image (sub-pixel). Off: keep the raster position.'],
-  ['angTol', 'Match angle ≤ (°)', 4, 0.5, 'Largest angle between two cameras\' copies of a line to pair them (auto-propose).', 0.5, 30],
+  { key: 'cell', label: 'Ground cell (m)', def: 0.05, step: 0.005, min: 0.02, max: 0.25, smin: 0.02, smax: 0.2, log: true, help: 'Edges are searched in a bird\'s-eye raster of each camera with cells of this size. Smaller: finer but slower and noisier.' },
+  { key: 'range', label: 'Search range (m)', def: 14, step: 1, min: 2, max: 80, smin: 2, smax: 40, help: 'Only ground within this distance of each camera is searched (also limited by Max range).' },
+  { key: 'minPx', label: 'Min. image pixels per cell', def: 0.5, step: 0.05, min: 0.05, max: 20, smin: 0.05, smax: 10, log: true, help: 'Ground cells covered by fewer image pixels than this (far away, too blurry) are skipped.' },
+  { key: 'minThr', label: 'Min. edge contrast', def: 0.02, step: 0.001, min: 0.002, max: 0.5, smin: 0.002, smax: 0.3, log: true, help: 'Weakest light/dark step (in 0–1 brightness) that counts as an edge. Raise it to ignore faint texture.' },
+  { key: 'minLen', label: 'Min. line length (m)', def: 1.0, step: 0.1, min: 0.2, max: 20, smin: 0.2, smax: 6, help: 'Shorter straight edges are ignored.' },
+  { key: 'maxGap', label: 'Max. gap in a line (m)', def: 0.3, step: 0.05, min: 0, max: 5, smin: 0, smax: 2, help: 'Gaps up to this length (worn paint, dashes) are bridged within one line.' },
+  { key: 'maxRms', label: 'Max. straightness error (m)', def: 0.04, step: 0.005, min: 0.005, max: 0.5, smin: 0.005, smax: 0.2, log: true, help: 'Largest RMS distance of the edge points from the fitted straight line.' },
+  { key: 'maxLines', label: 'Max. lines per camera', def: 80, step: 5, min: 1, max: 500, smin: 5, smax: 300, help: 'At most this many lines are kept per camera (strongest first).' },
+  { key: 'searchM', label: 'Refine search (± m)', def: 0.08, step: 0.01, min: 0.01, max: 0.5, smin: 0.01, smax: 0.3, help: 'How far across a line the sub-pixel refinement in the original image looks for the edge. Also used when snapping.' },
+  { key: 'refine', label: 'Refine in the original image', def: true, help: 'Move detected lines onto the exact edge in the camera image (sub-pixel). Off: keep the raster position.' },
+  { key: 'angTol', label: 'Match angle ≤ (°)', def: 4, step: 0.5, min: 0.5, max: 30, smin: 0.5, smax: 15, group: 'match', help: 'Largest angle between two cameras\' copies of a line to pair them (auto-propose).' },
 ];
 const tabLayout = { preview: 'split', lines: '2d', align: 'split' }; // 2D/3D layout per tab
-const detDefaults = () => Object.fromEntries(DET_FIELDS.map((f) => [f[0], f[2]]));
+const detDefaults = () => Object.fromEntries(DET_FIELDS.map((f) => [f.key, f.def]));
 state.settings.det = detDefaults();
 try { Object.assign(state.settings.det, JSON.parse(localStorage.getItem('projekt.det') || '{}')); } catch {}
 
@@ -2069,41 +2070,68 @@ for (const el of document.querySelectorAll('input.match-tol')) {
 
 // ---- line detection settings (Settings tab)
 function saveDet() { try { localStorage.setItem('projekt.det', JSON.stringify(state.settings.det)); } catch {} }
-function onDetChanged() { detCache.clear(); segCache.clear(); saveDet(); drawImage(); }
-function renderDetSettings() {
-  const grid = $('det-settings'), det = state.settings.det;
-  grid.innerHTML = '';
-  for (const [key, label, , step, help, min, max] of DET_FIELDS) {
-    let el = $(`det-${key}`);
-    if (!el) {
-      const lab = document.createElement('label');
-      lab.title = help;
-      if (typeof det[key] === 'boolean') {
-        lab.className = 'chk';
-        lab.innerHTML = `<span><input id="det-${key}" type="checkbox"> ${esc(label)}</span>`;
-      } else lab.innerHTML = `${esc(label)}<input id="det-${key}" type="number" step="${step}" min="${min}" max="${max}">`;
-      grid.appendChild(lab);
-      el = $(`det-${key}`);
-      el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', () => {
-        if (el.type === 'checkbox') det[key] = el.checked;
-        else { const v = +el.value; if (el.value === '' || !isFinite(v)) return; det[key] = Math.min(max, Math.max(min, v)); }
-        onDetChanged();
-      });
-    }
-    if (el.type === 'checkbox') el.checked = det[key]; else el.value = det[key];
-  }
+// recompute the edge preview at most once per frame while a slider is dragged
+let detPending = false;
+function onDetChanged() {
+  saveDet();
+  if (detPending) return;
+  detPending = true;
+  requestAnimationFrame(() => { detPending = false; detCache.clear(); segCache.clear(); drawImage(); });
 }
-// angTol's input sits in the matching section; it is bound like the others
-(function bindAngTol() {
-  const el = $('det-angTol'), f = DET_FIELDS.find((x) => x[0] === 'angTol');
-  el.title = f[4];
-  el.addEventListener('input', () => { const v = +el.value; if (el.value !== '' && isFinite(v)) { state.settings.det.angTol = Math.min(f[6], Math.max(f[5], v)); saveDet(); } });
-})();
+// the match distance is a general setting (also in the Align tab), shown with the matching fields
+const MATCH_TOL_FIELD = { key: 'matchTol', label: 'Match distance ≤ (m)', step: 0.05, min: 0.05, max: 3, smin: 0.05, smax: 2, group: 'match',
+  help: 'How far apart (m) the same line may land in two cameras to still be paired or snapped.' };
+const sigRound = (v) => +v.toPrecision(2);
+function sliderField(f, get, set) {
+  const lab = document.createElement('label');
+  lab.title = f.help;
+  if (typeof get() === 'boolean') {
+    lab.className = 'chk';
+    lab.innerHTML = `<span><input type="checkbox"> ${esc(f.label)}</span>`;
+    const cb = lab.querySelector('input');
+    cb.checked = get();
+    cb.addEventListener('change', () => set(cb.checked));
+    return lab;
+  }
+  lab.className = 'sfield';
+  const dec = Math.max(0, -Math.floor(Math.log10(f.step) + 1e-9));
+  lab.innerHTML = `<span>${esc(f.label)}</span><input type="range" min="0" max="1000" step="1"><input type="number" step="${f.step}" min="${f.min}" max="${f.max}">`;
+  const [range, num] = lab.querySelectorAll('input');
+  num.id = f.key === 'matchTol' ? 'set-match-tol2' : `det-${f.key}`;
+  range.id = num.id + '-slider';
+  if (f.key === 'matchTol') num.classList.add('match-tol');
+  const toT = (v) => Math.round(1000 * Math.min(1, Math.max(0, f.log ? Math.log(v / f.smin) / Math.log(f.smax / f.smin) : (v - f.smin) / (f.smax - f.smin))));
+  const fromT = (t) => {
+    const v = f.log ? f.smin * Math.pow(f.smax / f.smin, t / 1000) : f.smin + (t / 1000) * (f.smax - f.smin);
+    return f.log ? sigRound(v) : +(Math.round(v / f.step) * f.step).toFixed(dec);
+  };
+  const show = (v) => { num.value = v; range.value = toT(v); };
+  show(get());
+  range.addEventListener('input', () => { const v = fromT(+range.value); num.value = v; set(v); });
+  num.addEventListener('input', () => {
+    const v = +num.value;
+    if (num.value === '' || !isFinite(v)) return;
+    const c = Math.min(f.max, Math.max(f.min, v));
+    range.value = toT(c); set(c);
+  });
+  return lab;
+}
+function renderDetSettings() {
+  const det = state.settings.det;
+  $('det-settings').innerHTML = ''; $('match-settings').innerHTML = '';
+  for (const f of DET_FIELDS) {
+    $(f.group === 'match' ? 'match-settings' : 'det-settings').appendChild(
+      sliderField(f, () => det[f.key], (v) => { det[f.key] = v; if (f.group === 'match') saveDet(); else onDetChanged(); }));
+  }
+  $('match-settings').prepend(sliderField(MATCH_TOL_FIELD, () => state.settings.matchTol, (v) => {
+    state.settings.matchTol = v;
+    $('set-match-tol').value = v; // the Align tab's copy
+  }));
+}
 renderDetSettings();
-$('det-angTol').value = state.settings.det.angTol;
 $('btn-det-reset').addEventListener('click', () => {
   state.settings.det = detDefaults();
-  renderDetSettings(); $('det-angTol').value = state.settings.det.angTol;
+  renderDetSettings();
   onDetChanged();
 });
 $('img-det').addEventListener('change', (e) => { state.settings.showDet = e.target.checked; drawImage(); });

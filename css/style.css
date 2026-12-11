@@ -313,3 +313,11 @@ dialog#help ol > li { margin-bottom: 6px; }
 #same-bar button { padding: 2px 8px; font-size: 12px; }
 #same-bar button.x { padding: 2px 6px; opacity: .7; }
 body.tab-settings #same-bar { display: none !important; }
+
+/* settings sliders: label, slider, value */
+.sliders { display: grid; gap: 7px; }
+.sliders .sfield { display: grid; grid-template-columns: minmax(120px, 1fr) minmax(90px, 1.3fr) 66px; gap: 8px; align-items: center; font-size: 12px; color: var(--muted); cursor: help; }
+.sliders .sfield input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
+.sliders .sfield input[type=number] { width: 66px; padding: 2px 5px; }
+.sliders .chk { font-size: 12px; cursor: help; }
+.sliders .chk span { display: inline-flex; gap: 6px; align-items: center; }

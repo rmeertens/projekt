@@ -207,15 +207,12 @@
       </section>
       <section>
         <h2>Line detection <span class="hint">· used by auto-propose, auto-align and snapping; the image shows what is detected</span></h2>
-        <div class="grid2" id="det-settings"></div>
+        <div class="sliders" id="det-settings"></div>
         <div class="row"><button id="btn-det-reset">Reset to defaults</button><span id="det-count" class="hint"></span></div>
       </section>
       <section>
         <h2>Line matching</h2>
-        <div class="grid2">
-          <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">Match distance ≤ (m)<input id="set-match-tol2" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"></label>
-          <label title="Largest angle between two cameras' copies of a line to pair them (auto-propose)">Match angle ≤ (°)<input id="det-angTol" type="number" value="4" min="0.5" step="0.5"></label>
-        </div>
+        <div class="sliders" id="match-settings"></div>
       </section>
     </div>
   </div>
@@ -250,7 +247,7 @@
     <li><b>Show / hide cameras</b> with the boxes in the camera list (<i>all cameras</i> toggles every one; Alt-click shows only that camera). Lines of hidden cameras are kept but not drawn, compared, or used for auto-calibration.</li>
     <li><b>Auto-calibrate</b> (<b>Align</b> tab, key <kbd>3</kbd>, with the full table of camera pairs; double-click a row to open it in the Lines tab): lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.
       <div class="figs one"><figure><img src="img/help/autocal.svg" alt="Auto-calibration with locked cameras" loading="lazy"></figure></div></li>
-    <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>4</kbd>): the camera image there shows the edges the detector finds (yellow) and updates as you change contrast, length, range and the other parameters. View options and the pass thresholds are there too.</li>
+    <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>4</kbd>): the camera image there shows the edges the detector finds (yellow) and updates while you drag the sliders for contrast, length, range and the other parameters (or type a value next to them). View options and the pass thresholds are there too.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
 
