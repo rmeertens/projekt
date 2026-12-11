@@ -3,8 +3,10 @@
 // moments); falls back to one pass over the file when it has no index. Chunks: zstd
 // (vendor/fzstd.js), lz4 frames or none. Messages: ROS 1 (ros1msg), ROS 2 (ros2msg / CDR),
 // protobuf (FileDescriptorSet schemas, e.g. Foxglove) and JSON. Understood: CompressedImage /
-// Image / RawImage, CameraInfo / CameraCalibration, TFMessage / FrameTransform(s).
-// No DOM: raw images come back as RGBA for the caller to encode; runs in Node.
+// Image / RawImage / CompressedVideo (h264, h265, vp9, av1), CameraInfo / CameraCalibration,
+// TFMessage / FrameTransform(s).
+// No DOM: raw images come back as RGBA, video as the encoded frames from the last keyframe up to
+// the chosen one, for the caller to decode (WebCodecs) and encode; runs in Node.
 
 const MAGIC = [0x89, 0x4d, 0x43, 0x41, 0x50, 0x30, 0x0d, 0x0a];
 const OP = { header: 1, footer: 2, schema: 3, channel: 4, message: 5, chunk: 6, messageIndex: 7, chunkIndex: 8, attachment: 9, statistics: 11, dataEnd: 15 };
@@ -244,8 +246,14 @@ function parseRosDefs(rootName, text, ros1) {
   return defs;
 }
 
+// well-known types a schema may leave out
+const ROS_BUILTIN = {
+  'builtin_interfaces/Time': [{ name: 'sec', type: 'int32' }, { name: 'nanosec', type: 'uint32' }],
+  'builtin_interfaces/Duration': [{ name: 'sec', type: 'int32' }, { name: 'nanosec', type: 'uint32' }],
+};
 function rosDecoder(rootName, text, ros1) {
   const defs = parseRosDefs(rootName, text, ros1), root = normType(rootName);
+  for (const [k, v] of Object.entries(ROS_BUILTIN)) if (!defs.has(k)) defs.set(k, v);
   return (u8) => {
     const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
     let p = 0, le = true, base = 0, maxAlign = 8;
@@ -385,7 +393,7 @@ function packedAsFields(u8) {
 const KINDS = [
   ['tf', /(^|[/.])(TFMessage|FrameTransforms?)$/],
   ['info', /(^|[/.])(CameraInfo|CameraCalibration)$/],
-  ['image', /(^|[/.])(CompressedImage|Image|RawImage)$/],
+  ['image', /(^|[/.])(CompressedImage|Image|RawImage|CompressedVideo)$/],
 ];
 export function channelKind(R, ch) {
   const name = R.schemas.get(ch.schemaId)?.name || '';
@@ -411,9 +419,12 @@ export function infoOf(m) {
   return { width: m.width, height: m.height, model: String(m.distortion_model || '').toLowerCase(), K: [...(K || [])], D, frameId: frameIdOf(m) };
 }
 
-// image message → { mime, bytes } (compressed) or { width, height, rgba } (raw)
+// image message → { mime, bytes } (compressed), { width, height, rgba } (raw) or
+// { video: { format, frames: [bytes] } } (one CompressedVideo frame; extractRig puts the frames
+// from the last keyframe in front of it)
 export function imageOf(m) {
   const data = b64(m.data);
+  if (isVideoFormat(m.format)) return { video: { format: videoFormat(m.format), frames: [data] } };
   if (m.format != null && m.encoding == null) {
     const mime = data[0] === 0xff && data[1] === 0xd8 ? 'image/jpeg' : data[0] === 0x89 && data[1] === 0x50 ? 'image/png'
       : data[0] === 0x52 && data[8] === 0x57 ? 'image/webp' : /png/i.test(m.format) ? 'image/png' : 'image/jpeg';
@@ -451,6 +462,72 @@ export function rawToRGBA(w, h, enc, step, d, bigEndian = false) {
     }
   }
   return { width: w, height: h, rgba: out };
+}
+
+// ---------------------------------------------------------------- compressed video
+// foxglove.CompressedVideo: one frame per message, h264 / h265 as Annex B, vp9 frames, av1 as
+// low-overhead OBUs, no B-frames. A frame decodes only after everything since the last keyframe.
+export const isVideoFormat = (f) => /^(h264|avc|h265|hevc|vp9|av1)$/i.test(String(f ?? ''));
+export const videoFormat = (f) => { f = String(f).toLowerCase(); return f === 'avc' ? 'h264' : f === 'hevc' ? 'h265' : f; };
+function annexB(u8) { // NAL units (without start codes)
+  const out = [];
+  let i = 0, start = -1;
+  while (i + 2 < u8.length) {
+    if (u8[i] === 0 && u8[i + 1] === 0 && (u8[i + 2] === 1 || (u8[i + 2] === 0 && u8[i + 3] === 1))) {
+      if (start >= 0) out.push(u8.subarray(start, i));
+      i += u8[i + 2] === 1 ? 3 : 4; start = i;
+    } else i++;
+  }
+  if (start >= 0) out.push(u8.subarray(start));
+  return out;
+}
+const h264Type = (n) => n[0] & 0x1f, h265Type = (n) => (n[0] >> 1) & 0x3f;
+const bitAt = (u8, k) => (u8[k >> 3] >> (7 - (k & 7))) & 1;
+function av1Obus(u8) { // [{ type, payload }]
+  const out = [];
+  for (let i = 0; i < u8.length;) {
+    const h = u8[i++], type = (h >> 3) & 15;
+    if (h & 4) i++; // extension header
+    let size = u8.length - i;
+    if (h & 2) { size = 0; for (let k = 0; k < 8; k++) { const b = u8[i++]; size |= (b & 0x7f) << (7 * k); if (!(b & 0x80)) break; } }
+    out.push({ type, payload: u8.subarray(i, i + size) }); i += size;
+  }
+  return out;
+}
+export function isKeyFrame(format, u8) {
+  const f = videoFormat(format);
+  if (f === 'h264') return annexB(u8).some((n) => h264Type(n) === 5);
+  if (f === 'h265') return annexB(u8).some((n) => { const t = h265Type(n); return t >= 16 && t <= 23; });
+  if (f === 'vp9') {
+    if (u8[0] >> 6 !== 2) return false;
+    const pos = (u8[0] & 0x30) === 0x30 ? 5 : 4; // profile 3 has a reserved bit
+    return !bitAt(u8, pos) && !bitAt(u8, pos + 1); // not show_existing_frame, frame_type KEY_FRAME
+  }
+  if (f === 'av1') return av1Obus(u8).some((o) => o.type === 1); // a sequence header comes with every keyframe
+  return true;
+}
+// WebCodecs codec string from the stream's own headers
+export function videoCodec(format, u8) {
+  const f = videoFormat(format), hx = (x) => x.toString(16).toUpperCase().padStart(2, '0');
+  if (f === 'h264') { const s = annexB(u8).find((n) => h264Type(n) === 7); return s ? `avc1.${hx(s[1])}${hx(s[2])}${hx(s[3])}` : 'avc1.640033'; }
+  if (f === 'h265') {
+    const n = annexB(u8).find((x) => h265Type(x) === 33);
+    if (!n) return 'hev1.1.6.L153.B0';
+    const s = []; // drop emulation prevention bytes
+    for (let i = 0; i < Math.min(n.length, 40); i++) { if (i >= 2 && n[i] === 3 && n[i - 1] === 0 && n[i - 2] === 0) continue; s.push(n[i]); }
+    const space = s[3] >> 6, tier = (s[3] >> 5) & 1, prof = s[3] & 31;
+    let compat = (s[4] << 24 | s[5] << 16 | s[6] << 8 | s[7]) >>> 0, rev = 0;
+    for (let i = 0; i < 32; i++) { rev = (rev << 1 | (compat & 1)) >>> 0; compat >>>= 1; }
+    const cons = s.slice(8, 14); while (cons.length > 1 && !cons[cons.length - 1]) cons.pop();
+    return `hev1.${['', 'A', 'B', 'C'][space]}${prof}.${rev.toString(16).toUpperCase()}.${tier ? 'H' : 'L'}${s[14]}.${cons.map((b) => b.toString(16).toUpperCase()).join('.')}`;
+  }
+  if (f === 'vp9') { const prof = ((u8[0] >> 5) & 1) | ((u8[0] >> 3) & 2); return `vp09.0${prof}.41.${prof >= 2 ? '10' : '08'}`; }
+  if (f === 'av1') {
+    const sh = av1Obus(u8).find((o) => o.type === 1), prof = sh ? sh.payload[0] >> 5 : 0;
+    const depth = sh && prof === 2 ? '10' : '08';
+    return `av01.${prof}.08M.${depth}`;
+  }
+  return f;
 }
 
 // ---------------------------------------------------------------- transforms
@@ -513,7 +590,7 @@ export class TfBuffer {
 }
 
 // ---------------------------------------------------------------- topic picking and extraction
-const GENERIC = /^(image|img)(_\w+)?$|^compressed\w*$|^raw$|^theora$|^h264$/i;
+const GENERIC = /^(image|img|video)(_\w+)?$|^compressed\w*$|^raw$|^theora$|^(h264|h265|hevc|vp9|av1)$/i;
 function topicParts(topic) {
   const seg = topic.split('/').filter(Boolean);
   while (seg.length > 1 && GENERIC.test(seg[seg.length - 1])) seg.pop();
@@ -642,6 +719,9 @@ export async function extractRig(R, ins, opts, progress = () => {}) {
   const decode = (m) => { let d = decoders.get(m.channelId); if (!d) decoders.set(m.channelId, (d = decoderFor(R, R.channels.get(m.channelId)))); return d(m.data); };
   const takeTf = (m) => { const c = ins.tfs.find((x) => x.id === m.channelId); for (const t of tfList(decode(m))) tf.add(t, /tf_static/.test(c.topic)); };
   const want = new Set([...tfIds, ...camIds]);
+  // video topics: a frame needs every frame since the last keyframe
+  const videoIds = new Set(cams.filter((c) => isVideoFormat(ins.first.get(c.id)?.format)).map((c) => c.id));
+  const videoData = (m) => { const v = decode(m); return { format: videoFormat(v.format), data: b64(v.data).slice() }; };
   if (R.indexed) {
     const pick = new Set();
     const W = 0.5e9;
@@ -670,12 +750,33 @@ export async function extractRig(R, ins, opts, progress = () => {}) {
       for (const T of targets) { let bi = -1, bd = Infinity; ts.forEach((t, i) => { if (Math.abs(t - T) < bd) { bd = Math.abs(t - T); bi = i; } }); if (bi >= 0) keep.add(`${c.id}:${ts[bi]}`); }
     }
     let i = 0;
+    const gop = new Map(); // video channel -> frames since its last keyframe
     for await (const m of scan(R, (id) => want.has(id))) {
       if (++i % 200 === 0) progress(Math.min(0.99, (m.logTime - R.start) / Math.max(1, R.end - R.start)));
-      if (tfIds.has(m.channelId)) takeTf(m); else if (keep.has(`${m.channelId}:${m.logTime}`)) offer(m);
+      if (tfIds.has(m.channelId)) { takeTf(m); continue; }
+      const kept = keep.has(`${m.channelId}:${m.logTime}`);
+      if (videoIds.has(m.channelId)) {
+        const { format, data } = videoData(m);
+        if (isKeyFrame(format, data) || !gop.has(m.channelId)) gop.set(m.channelId, []);
+        gop.get(m.channelId).push(data);
+        if (kept) offer({ ...m, run: gop.get(m.channelId).slice() });
+      } else if (kept) offer(m);
     }
   }
   progress(1);
+
+  // the frames from the last keyframe up to a chosen video message: read further back until one is found
+  const videoRun = async (id, tEnd) => {
+    const cs = R.chunks.filter((ci) => ci.channels.has(id));
+    for (let L = 2e9; ; L *= 4) {
+      const lo = tEnd - L, msgs = [];
+      for await (const m of readChunks(R, cs.filter((ci) => ci.end >= lo && ci.start <= tEnd), new Set([id]))) if (m.logTime >= lo && m.logTime <= tEnd) msgs.push(m);
+      msgs.sort((a, b) => a.logTime - b.logTime);
+      const fr = msgs.map(videoData);
+      for (let i = fr.length - 1; i >= 0; i--) if (isKeyFrame(fr[i].format, fr[i].data)) return fr.slice(i).map((x) => x.data);
+      if (lo <= cs[0].start) return fr.map((x) => x.data); // no keyframe before it: from the start
+    }
+  };
 
   // decode the chosen images, then poses
   const frames = [], files = [];
@@ -692,6 +793,10 @@ export async function extractRig(R, ins, opts, progress = () => {}) {
       const msg = decode(hit.m);
       const st = stampOf(msg) || hit.m.logTime / 1e9;
       const img = imageOf(msg);
+      if (img.video) {
+        img.video.frames = hit.m.run || await videoRun(c.id, hit.m.logTime);
+        if (img.video.frames.length > 600) warnings.push(`${c.name}: frame ${k} needs ${img.video.frames.length} video frames decoded (keyframes are far apart)`);
+      }
       const path = `images/${fname}/${c.name}.${ext(img)}`;
       files.push({ name: path, image: img });
       images[c.name] = path; stamps[c.name] = st;

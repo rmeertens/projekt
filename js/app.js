@@ -3599,7 +3599,8 @@ function mcapCamStatus(c) {
   if (c.info == null) return '<span class="bad">no camera_info topic</span>';
   if (!c.frameId) return '<span class="bad">no frame_id</span>';
   if (!o.rig || !ins.tf.connected(o.rig, c.frameId)) return `<span class="bad">${esc(c.frameId)} is not linked to ${esc(o.rig || 'a rig frame')} in /tf</span>`;
-  return `<span class="ok">✓ ${esc(c.frameId)}</span>`;
+  const fmt = ins.first.get(c.id)?.format;
+  return `<span class="ok">✓ ${esc(c.frameId)}</span>${mcap.mod.isVideoFormat(fmt) ? ` <span class="hint">· ${esc(mcap.mod.videoFormat(fmt))} video</span>` : ''}`;
 }
 function renderMcapPanel() {
   const { ins, R, o, name, size, dur } = mcap, el = $('mcap-panel');
@@ -3667,6 +3668,25 @@ async function rgbaToJpeg({ width, height, rgba }) {
   cv.getContext('2d').putImageData(new ImageData(rgba, width, height), 0, 0);
   return new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
 }
+// a CompressedVideo frame: decode the run from its keyframe (WebCodecs), keep the last picture
+async function videoToJpeg({ format, frames }, codec) {
+  if (typeof VideoDecoder === 'undefined') throw new Error('this browser cannot decode video (no WebCodecs): use a recent Chrome, Edge or Safari');
+  if (!(await VideoDecoder.isConfigSupported({ codec })).supported) {
+    throw new Error(`this browser cannot decode ${format} video (${codec})${format === 'h265' ? ': H.265 needs a browser with hardware HEVC decoding (Chrome or Edge on macOS / Windows, Safari)' : ''}`);
+  }
+  let last = null, err = null;
+  const dec = new VideoDecoder({ output: (f) => { last?.close(); last = f; }, error: (e) => { err = e; } });
+  dec.configure({ codec, optimizeForLatency: true });
+  frames.forEach((data, i) => dec.decode(new EncodedVideoChunk({ type: i ? 'delta' : 'key', timestamp: i * 33333, data })));
+  try { await dec.flush(); } catch (e) { err ||= e; }
+  if (dec.state !== 'closed') dec.close();
+  if (!last) throw new Error(`could not decode the ${format} video${err ? ': ' + err.message : ''}`);
+  const cv = document.createElement('canvas');
+  cv.width = last.displayWidth; cv.height = last.displayHeight;
+  cv.getContext('2d').drawImage(last, 0, 0);
+  last.close();
+  return new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
+}
 async function loadMcapSelection() {
   const { mod, R, ins, o, name, t0 } = mcap, msg = $('mc-msg'), btn = $('mc-load');
   const cams = ins.cams.filter((c) => c.use && c.info != null && c.frameId && ins.tf.connected(o.rig, c.frameId));
@@ -3679,7 +3699,12 @@ async function loadMcapSelection() {
       (p) => { msg.textContent = `Reading the recording… ${Math.round(p * 100)} %`; });
     msg.textContent = 'Decoding images…';
     const items = [{ name: 'calibration.json', blob: new Blob([JSON.stringify(out.calibration, null, 2)], { type: 'application/json' }) }];
-    for (const f of out.files) items.push({ name: f.name, blob: f.image.mime ? new Blob([f.image.bytes], { type: f.image.mime }) : await rgbaToJpeg(f.image) });
+    for (const [i, f] of out.files.entries()) {
+      const v = f.image.video;
+      if (v) msg.textContent = `Decoding video… ${i + 1} / ${out.files.length}`;
+      items.push({ name: f.name, blob: f.image.mime ? new Blob([f.image.bytes], { type: f.image.mime })
+        : v ? await videoToJpeg(v, mod.videoCodec(v.format, v.frames[0])) : await rgbaToJpeg(f.image) });
+    }
     state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     $('demo-note').hidden = true;

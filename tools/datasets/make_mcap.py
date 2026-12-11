@@ -8,9 +8,12 @@ and the vehicle odometry on /tf (map -> base_link, at every camera's own timesta
   python3 tools/datasets/make_mcap.py examples/datasets/nuscenes-boston examples/datasets/nuscenes-boston/nuscenes-boston.mcap
 
 Options (for testing readers): --encoding ros2 (default) | ros1 | protobuf | json,
---compression zstd (default) | lz4 | none, --no-index (no chunk indexes / summary offsets).
+--compression zstd (default) | lz4 | none, --no-index (no chunk indexes / summary offsets),
+--video h264 | h265 | vp9 | av1 (each camera's frames as a foxglove CompressedVideo stream on
+/cameras/<name>/video instead of JPEGs, a keyframe every --gop frames, default 3; needs ffmpeg;
+protobuf, json or ros2 as foxglove_msgs/msg/CompressedVideo).
 """
-import argparse, json, math, os, struct, sys
+import argparse, json, math, os, struct, subprocess, sys, tempfile
 from mcap.writer import Writer, CompressionType, IndexType
 
 HDR2 = """================================================================================
@@ -115,12 +118,45 @@ def intrinsics(I, w0, h0, w, h):
     return fx * sx, fy * sy, cx * sx, cy * sy, list(I.get('distortion', [0] * 5))
 
 
+def encode_video(paths, codec, gop):
+    """JPEG frames -> one encoded packet per frame (h264/h265 Annex B, vp9 frames, av1 OBUs), no B-frames."""
+    with tempfile.TemporaryDirectory() as d:
+        lst = os.path.join(d, 'list.txt')
+        open(lst, 'w').write(''.join(f"file '{os.path.abspath(p)}'\nduration 0.1\n" for p in paths))
+        crop = ['-vf', 'crop=floor(iw/2)*2:floor(ih/2)*2:0:0', '-pix_fmt', 'yuv420p', '-frames:v', str(len(paths)), '-fps_mode', 'passthrough']
+        args = {
+            'h264': ['-c:v', 'libx264', '-preset', 'fast', '-crf', '18', '-bf', '0', '-g', str(gop), '-keyint_min', str(gop), '-sc_threshold', '0', '-x264-params', 'aud=1', '-f', 'h264'],
+            'h265': ['-c:v', 'libx265', '-crf', '20', '-x265-params', f'keyint={gop}:min-keyint={gop}:bframes=0:scenecut=0:aud=1:log-level=error', '-f', 'hevc'],
+            'vp9': ['-c:v', 'libvpx-vp9', '-crf', '24', '-b:v', '0', '-g', str(gop), '-auto-alt-ref', '0', '-lag-in-frames', '0', '-deadline', 'good', '-cpu-used', '5', '-f', 'ivf'],
+            'av1': ['-c:v', 'libaom-av1', '-crf', '28', '-g', str(gop), '-lag-in-frames', '0', '-cpu-used', '8', '-usage', 'realtime', '-f', 'ivf'],
+        }[codec]
+        out = os.path.join(d, 'out.bin')
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', lst, *crop, *args, out], check=True)
+        b = open(out, 'rb').read()
+    if codec in ('vp9', 'av1'):  # IVF: 32-byte header, then (size u32, pts u64, frame)
+        pk, i = [], struct.unpack_from('<H', b, 6)[0]
+        while i < len(b):
+            n = struct.unpack_from('<I', b, i)[0]; pk.append(b[i + 12:i + 12 + n]); i += 12 + n
+        return pk
+    # Annex B: split at the access unit delimiters
+    aud = (lambda h: h & 0x1f == 9) if codec == 'h264' else (lambda h: (h >> 1) & 0x3f == 35)
+    starts, i = [], 0
+    while True:
+        j = b.find(b'\x00\x00\x01', i)
+        if j < 0: break
+        if aud(b[j + 3]): starts.append(j - 1 if j and b[j - 1] == 0 else j)
+        i = j + 3
+    return [b[s:e] for s, e in zip(starts, starts[1:] + [len(b)])]
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('src'); ap.add_argument('out')
     ap.add_argument('--encoding', default='ros2', choices=['ros2', 'ros1', 'protobuf', 'json'])
     ap.add_argument('--compression', default='zstd', choices=['zstd', 'lz4', 'none'])
     ap.add_argument('--no-index', action='store_true')
+    ap.add_argument('--video', choices=['h264', 'h265', 'vp9', 'av1'])
+    ap.add_argument('--gop', type=int, default=3)
     a = ap.parse_args()
     cal = json.load(open(os.path.join(a.src, 'calibration.json')))
     cams, frames = cal['cameras'], cal['frames']
@@ -149,15 +185,16 @@ def main():
         from foxglove_schemas_protobuf.CompressedImage_pb2 import CompressedImage
         from foxglove_schemas_protobuf.CameraCalibration_pb2 import CameraCalibration
         from foxglove_schemas_protobuf.FrameTransforms_pb2 import FrameTransforms
+        from foxglove_schemas_protobuf.CompressedVideo_pb2 import CompressedVideo
         from mcap_protobuf.schema import build_file_descriptor_set
-        cls = {'sensor_msgs/msg/CompressedImage': CompressedImage, 'sensor_msgs/msg/CameraInfo': CameraCalibration, 'tf2_msgs/msg/TFMessage': FrameTransforms}
+        cls = {'sensor_msgs/msg/CompressedImage': CompressedImage, 'sensor_msgs/msg/CameraInfo': CameraCalibration, 'tf2_msgs/msg/TFMessage': FrameTransforms, 'CompressedVideo': CompressedVideo}
         def reg(name):
             C = cls[name]; sid = w.register_schema(C.DESCRIPTOR.full_name, 'protobuf', build_file_descriptor_set(C).SerializeToString())
             return sid, 'protobuf', lambda d, C=C: pb_msg(C, name, d).SerializeToString()
         def stamp(t): return (int(t), int(round((t - int(t)) * 1e9)))
     else:
         import base64
-        names = {'sensor_msgs/msg/CompressedImage': 'foxglove.CompressedImage', 'sensor_msgs/msg/CameraInfo': 'foxglove.CameraCalibration', 'tf2_msgs/msg/TFMessage': 'foxglove.FrameTransforms'}
+        names = {'sensor_msgs/msg/CompressedImage': 'foxglove.CompressedImage', 'sensor_msgs/msg/CameraInfo': 'foxglove.CameraCalibration', 'tf2_msgs/msg/TFMessage': 'foxglove.FrameTransforms', 'CompressedVideo': 'foxglove.CompressedVideo'}
         def reg(name):
             sid = w.register_schema(names[name], 'jsonschema', b'{"type":"object"}')
             return sid, 'json', lambda d, name=name: json.dumps(fox_json(name, d)).encode()
@@ -180,7 +217,7 @@ def main():
 
     def pb_msg(C, name, d):
         m = C()
-        if name.endswith('CompressedImage'):
+        if name.endswith('CompressedImage') or name == 'CompressedVideo':
             m.timestamp.seconds, m.timestamp.nanos = tstamp(d['header']); m.frame_id = d['header']['frame_id']; m.format = d['format']; m.data = bytes(d['data'])
         elif name.endswith('CameraInfo'):
             m.timestamp.seconds, m.timestamp.nanos = tstamp(d['header']); m.frame_id = d['header']['frame_id']
@@ -196,7 +233,7 @@ def main():
 
     def fox_json(name, d):
         ts = lambda h: dict(zip(('sec', 'nsec'), tstamp(h)))
-        if name.endswith('CompressedImage'):
+        if name.endswith('CompressedImage') or name == 'CompressedVideo':
             return {'timestamp': ts(d['header']), 'frame_id': d['header']['frame_id'], 'format': d['format'], 'data': base64.b64encode(bytes(d['data'])).decode()}
         if name.endswith('CameraInfo'):
             return {'timestamp': ts(d['header']), 'frame_id': d['header']['frame_id'], 'width': d['width'], 'height': d['height'], 'distortion_model': d['distortion_model'], 'D': d['d'], 'K': d['k'], 'R': d['r'], 'P': d['p']}
@@ -204,6 +241,16 @@ def main():
                                 'translation': t['transform']['translation'], 'rotation': t['transform']['rotation']} for t in d['transforms']]}
 
     S_IMG, S_INFO, S_TF = (reg(n) for n in ('sensor_msgs/msg/CompressedImage', 'sensor_msgs/msg/CameraInfo', 'tf2_msgs/msg/TFMessage'))
+    if a.video:
+        if enc == 'ros1': raise SystemExit('--video: protobuf, json or ros2 only')
+        if enc == 'ros2':
+            vn, vt = 'foxglove_msgs/msg/CompressedVideo', "builtin_interfaces/Time timestamp\nstring frame_id\nuint8[] data\nstring format\n"
+            sid, ser = w.register_schema(vn, 'ros2msg', vt.encode()), serialize_dynamic(vn, vt)[vn]
+            S_VID = (sid, 'cdr', lambda d: ser({'timestamp': d['header']['stamp'], 'frame_id': d['header']['frame_id'], 'data': d['data'], 'format': d['format']}))
+        else: S_VID = reg('CompressedVideo')
+        packets = {c['name']: encode_video([os.path.join(a.src, f['images'][c['name']]) for f in frames], a.video, a.gop) for c in cams}
+        for c in cams:
+            if len(packets[c['name']]) != len(frames): raise SystemExit(f"{c['name']}: {len(packets[c['name']])} video packets for {len(frames)} frames")
     chan = {}
     def channel(topic, s):
         if topic not in chan: chan[topic] = w.register_channel(topic, s[1], s[0], {'callerid': 'make_mcap'} if enc == 'ros1' else {})
@@ -234,14 +281,18 @@ def main():
             data = open(os.path.join(a.src, path), 'rb').read()
             W, H = jpeg_size(data)
             fx, fy, cx, cy, D = intrinsics(c['intrinsics'], c['width'], c['height'], W, H)
+            if a.video: W, H = W // 2 * 2, H // 2 * 2  # the video is cropped to even sizes
             hdr = {'stamp': stamp(t), 'frame_id': c['name'] + '_optical'}
             ns = f'/cameras/{c["name"]}'
             put(ns + '/camera_info', S_INFO, {'header': hdr, 'height': H, 'width': W, 'distortion_model': 'plumb_bob' if len(D) <= 5 else 'rational_polynomial',
                 'd': [float(v) for v in D], 'k': [fx, 0, cx, 0, fy, cy, 0, 0, 1], 'r': [1, 0, 0, 0, 1, 0, 0, 0, 1], 'p': [fx, 0, cx, 0, 0, fy, cy, 0, 0, 0, 1, 0],
                 'binning_x': 0, 'binning_y': 0, 'roi': {'x_offset': 0, 'y_offset': 0, 'height': 0, 'width': 0, 'do_rectify': False}}, t)
-            put(ns + '/image/compressed', S_IMG, {'header': hdr, 'format': 'jpeg', 'data': data}, t)
+            if a.video:
+                put(ns + '/video', S_VID, {'header': hdr, 'format': a.video, 'data': packets[c['name']][k]}, t)
+            else:
+                put(ns + '/image/compressed', S_IMG, {'header': hdr, 'format': 'jpeg', 'data': data}, t)
     w.finish(); out.close()
-    print(f'{a.out}: {os.path.getsize(a.out):,} bytes, {n} cameras x {len(frames)} frames ({enc}, {a.compression}{", no index" if a.no_index else ""})')
+    print(f'{a.out}: {os.path.getsize(a.out):,} bytes, {n} cameras x {len(frames)} frames ({enc}, {a.compression}{", no index" if a.no_index else ""}{", " + a.video + " video" if a.video else ""})')
 
 
 if __name__ == '__main__':

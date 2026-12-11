@@ -125,7 +125,7 @@
             <ul class="formats">
               <li><b>Images + <code>calibration.json</code></b>: one entry per camera with intrinsics (pinhole with OpenCV distortion, or fisheye) and extrinsics (matrix, quaternion, roll/pitch/yaw…). Images are matched by the <code>image</code> file name, otherwise by order. The <a href="examples/projekt-starter-kit.zip" download>starter kit</a> has an example and every accepted format.</li>
               <li><b>Sequences</b>: add a <code>frames</code> list with the vehicle pose (odometry) and the images of each moment. Try the <a href="?demo=seq" data-demo="seq">demo sequence</a>.</li>
-              <li><b>MCAP recordings</b> (ROS 1, ROS 2, Foxglove): pick the camera topics; intrinsics come from <code>camera_info</code>, the camera mounts and vehicle odometry from <code>/tf</code> and <code>/tf_static</code>. Only the chunks around the chosen moments are read, so large recordings are fine. <a href="#" id="mcap-sample">Try a sample recording</a> (nuScenes, 2.4 MB).</li>
+              <li><b>MCAP recordings</b> (ROS 1, ROS 2, Foxglove): pick the camera topics (images, or <code>CompressedVideo</code> in h264 / h265 / vp9 / av1); intrinsics come from <code>camera_info</code> or <code>CameraCalibration</code>, the camera mounts and vehicle odometry from <code>/tf</code> and <code>/tf_static</code>. Only the chunks around the chosen moments are read, so large recordings are fine. <a href="#" id="mcap-sample">Try a sample recording</a> (nuScenes, 2.4 MB).</li>
             </ul>
           </div>
           <div id="mcap-panel" class="mcap-panel" hidden></div>
