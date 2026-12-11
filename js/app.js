@@ -3,7 +3,7 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
-  groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround,
+  groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround, pairScale,
 } from './camera.js';
 import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
@@ -42,7 +42,7 @@ const state = {
   calibRootText: '',
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, groundMode: 'auto', up: 'x', gridStep: 1,
-    grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
+    grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, farD: 10, layout: 'split',
     imgMode: 'raw', rectFov: 160, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
@@ -500,6 +500,13 @@ function labelsInOrder() {
   return seen;
 }
 
+// horizontal distance from a line's camera (in its frame) to the line's middle on the ground
+function segRange({ line, seg }) {
+  const c = camByName(line.camera);
+  if (!c || !seg) return 0;
+  const C = camAt(c, frameIdx(line)).C;
+  return Math.hypot((seg[0][0] + seg[1][0]) / 2 - C[0], (seg[0][1] + seg[1][1]) / 2 - C[1]);
+}
 function computeResults() {
   const s = state.settings;
   const out = [];
@@ -511,8 +518,10 @@ function computeResults() {
       const A = segs[i], B = segs[j];
       let m = null;
       if (A.seg && B.seg) m = compareSegments(A.seg, B.seg);
-      const pass = m ? m.angle <= s.thrAngle && m.maxDist <= s.thrDist : null;
-      pairs.push({ a: lineTag(A.line), b: lineTag(B.line), ca: A.line.camera, cb: B.line.camera, m, pass, noGround: !A.seg || !B.seg });
+      // the offset tolerance grows with the lines' distance from their cameras (farD)
+      const tol = m ? s.thrDist * pairScale(segRange(A), segRange(B), s.farD) : s.thrDist;
+      const pass = m ? m.angle <= s.thrAngle && m.maxDist <= tol : null;
+      pairs.push({ a: lineTag(A.line), b: lineTag(B.line), ca: A.line.camera, cb: B.line.camera, m, pass, tol, noGround: !A.seg || !B.seg });
     }
     const status = pairs.length === 0 ? 'single' : pairs.some((p) => p.pass === false) ? 'fail' : pairs.some((p) => p.pass === null) ? 'na' : 'pass';
     out.push({ label, segs, pairs, status });
@@ -1079,7 +1088,7 @@ function saveLines() { try { localStorage.setItem('projekt.lines', JSON.stringif
 // view settings that can travel in a bundle or in URL parameters
 const SETTING_INPUTS = {
   blend: 'set-blend', maxRange: 'set-range', groundZ: 'set-ground', up: 'set-up', gridStep: 'set-gridstep', checker: 'set-checker',
-  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', groundMode: 'set-ground-mode', previewLines: 'set-pv-lines', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
+  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', groundMode: 'set-ground-mode', previewLines: 'set-pv-lines', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist', farD: 'set-far-d',
 };
 function applySettings(s) {
   for (const [k, id] of Object.entries(SETTING_INPUTS)) {
@@ -1100,7 +1109,7 @@ const pendingAB = { a: null, b: null };
 function shareableSettings() {
   const s = state.settings;
   return {
-    blend: s.blend, maxRange: s.maxRange, up: s.up, layout: s.layout, thrAngle: s.thrAngle, thrDist: s.thrDist,
+    blend: s.blend, maxRange: s.maxRange, up: s.up, layout: s.layout, thrAngle: s.thrAngle, thrDist: s.thrDist, farD: s.farD,
     camA: state.cams[s.camA]?.cam.name, camB: state.cams[s.camB]?.cam.name, locked: state.cams.filter((c) => c.locked).map((c) => c.cam.name),
   };
 }
@@ -2316,6 +2325,8 @@ function usableSlots() {
 function proposeLines(tol) {
   const usable = usableSlots();
   const det = state.settings.det;
+  // (pairing keeps one distance tolerance at every range: widening it for far segments let wrong
+  // pairs in on real data, which then turned weakly constrained cameras)
   const segsPerCam = usable.map(({ c, k }) => detectedSegments(c, k));
   const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0 });
   state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
@@ -2369,7 +2380,7 @@ const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).
 function calibrateOnce() {
   // the line's frame pose (that camera's own pose when the frame has per-camera poses)
   const frameOf = (l) => { const k = frameIdx(l), f = state.frames[k]; return k < 0 ? undefined : f.implicit ? null : f.cams?.[l.camera] || f; };
-  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf });
+  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD });
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
   for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
@@ -2647,7 +2658,7 @@ function updateResults() {
   const pairs = lastResults.flatMap((r) => r.pairs);
   const measured = pairs.filter((p) => p.m);
   const nPass = measured.filter((p) => p.pass).length;
-  let html = `<div class="summary">${measured.length ? `<span class="${nPass === measured.length ? 'pass' : 'fail'}">${nPass} / ${measured.length}</span> camera pairs within ${state.settings.thrAngle}° and ${state.settings.thrDist} m` : 'No comparable pairs yet.'}</div>`;
+  let html = `<div class="summary">${measured.length ? `<span class="${nPass === measured.length ? 'pass' : 'fail'}">${nPass} / ${measured.length}</span> camera pairs within ${state.settings.thrAngle}° and ${state.settings.thrDist} m${state.settings.farD > 0 ? ` (×2 at ${state.settings.farD} m away)` : ''}` : 'No comparable pairs yet.'}</div>`;
   html += '<table><thead><tr><th>Label</th><th>Cameras</th><th title="Angle between the projected lines">Δ angle</th><th title="Mean / max perpendicular distance between the projected lines">Offset mean / max</th><th></th></tr></thead><tbody>';
   for (const r of lastResults) {
     const sel = state.selectedLabel === r.label ? ' class="sel"' : '';
@@ -2662,7 +2673,7 @@ function updateResults() {
         html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td class="na" colspan="3">${p.noGround ? 'a point does not hit the ground' : 'degenerate'}</td></tr>`;
         continue;
       }
-      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td>${fmt(p.m.angle, 2)}°</td><td>${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)} cm</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
+      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td>${fmt(p.m.angle, 2)}°</td><td title="Allowed: ${fmt(p.tol * 100, 1)} cm (the lines' distance from their cameras)">${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)} cm${p.tol > state.settings.thrDist * 1.05 ? ` <span class="tol">≤ ${fmt(p.tol * 100, 0)}</span>` : ''}</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
     }
   }
   html += '</tbody></table>';
@@ -2711,6 +2722,7 @@ bindSetting('set-labels', 'labels', (v) => v, requestRender);
 bindSetting('set-pv-lines', 'previewLines', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
+bindSetting('set-far-d', 'farD', (v) => Math.max(0, +v || 0), () => { updateResults(); requestRender(); });
 // the match tolerance has an input in the Align tab and one in Settings: keep them in step
 for (const el of document.querySelectorAll('input.match-tol')) {
   el.addEventListener('input', () => {

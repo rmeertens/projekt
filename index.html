@@ -273,6 +273,7 @@
         <div class="grid2">
           <label>Pass: angle ≤ (°)<input id="set-thr-angle" type="number" step="0.1" min="0" value="1"></label>
           <label>Pass: offset ≤ (m)<input id="set-thr-dist" type="number" step="0.01" min="0" value="0.05"></label>
+          <label title="Far lines are softer priors: the offset a line may have doubles at this distance from its camera (×5 at twice the distance; it grows with the distance squared, like the ground size of a pixel). Used by the pass check, by auto-calibrate and auto-align (a far line's offset counts less). 0: every line the same.">Far lines: offset ×2 at (m)<input id="set-far-d" type="number" step="1" min="0" value="10"></label>
         </div>
       </section>
       <section>

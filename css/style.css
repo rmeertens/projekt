@@ -383,3 +383,4 @@ body.tab-settings #same-bar { display: none !important; }
 .cal-more { margin-top: 5px; }
 .cal-more summary { cursor: pointer; color: var(--muted); }
 .cal-more p { margin: 5px 0 0; color: var(--muted); }
+.tol { color: var(--muted); font-size: 11px; margin-left: 2px; }

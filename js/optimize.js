@@ -1,7 +1,7 @@
 // Auto-calibration: adjust the nudges of unlocked cameras so that lines with the
 // same label project onto the same ground line. Levenberg-Marquardt with a Huber
 // loss and a weak prior that keeps weakly constrained parameters near their start.
-import { nudgedPose, unprojectCam, poseInFrame, groundFor, rayToGround } from './camera.js';
+import { nudgedPose, unprojectCam, poseInFrame, groundFor, rayToGround, pairScale } from './camera.js';
 
 export const PARAMS = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
 const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2 }; // prior scale (deg / m)
@@ -52,7 +52,9 @@ function solve(A, b) {
  *          (a line whose frame is unknown is skipped: return undefined)
  * returns { ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
  */
-export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null }) {
+// farD: distance (m) at which a point's residual counts half (its tolerance doubles; see
+// rangeScale in camera.js), so far lines act as softer priors; 0 = every point the same
+export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null, farD = 0 }) {
   const freeKeys = PARAMS.filter((k) => free[k]);
   if (!freeKeys.length) return { ok: false, message: 'Select at least one parameter to optimise.' };
   const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
@@ -103,7 +105,8 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     slots.forEach((s, j) => { if (s.i === i) n[s.k] = x[j]; });
     return nudgedPose(cam.baseR, cam.baseC, n);
   };
-  const residuals = (x) => {
+  // raw: plain distances (m) for reporting; otherwise each divided by its range scale
+  const residuals = (x, raw = false) => {
     const P = new Map(), W = new Map();
     const get = (o) => {
       if (!P.has(o.cam)) P.set(o.cam, rigPose(o.cam, x));
@@ -119,7 +122,8 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
       const a0 = groundPoint(A.ra, pa.R, pa.C, A.gz), a1 = groundPoint(A.rb, pa.R, pa.C, A.gz);
       const b0 = groundPoint(B.ra, pb.R, pb.C, B.gz), b1 = groundPoint(B.rb, pb.R, pb.C, B.gz);
       if (!a0 || !a1 || !b0 || !b1) { r.push(1, 1, 1, 1); continue; } // pushed far off: strongly penalised
-      r.push(sdist(b0, a0, a1), sdist(b1, a0, a1), sdist(a0, b0, b1), sdist(a1, b0, b1));
+      const w = (p) => (raw ? 1 : 1 / pairScale(Math.hypot(p[0] - pa.C[0], p[1] - pa.C[1]), Math.hypot(p[0] - pb.C[0], p[1] - pb.C[1]), farD));
+      r.push(sdist(b0, a0, a1) * w(b0), sdist(b1, a0, a1) * w(b1), sdist(a0, b0, b1) * w(a0), sdist(a1, b0, b1) * w(a1));
     }
     return r;
   };
@@ -131,7 +135,7 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
 
   let x = x0.slice();
   let r = residuals(x);
-  const before = rms(r);
+  const before = rms(residuals(x, true));
   let lambda = 1e-3, it = 0, converged = false;
   for (; it < maxIter && !converged; it++) {
     const w = robustW(r);
@@ -180,5 +184,5 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     nudges.set(i, n);
   }
   // per-camera residual after optimisation
-  return { ok: true, nudges, before, after: rms(r), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
+  return { ok: true, nudges, before, after: rms(residuals(x, true)), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
 }

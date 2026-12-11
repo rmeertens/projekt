@@ -673,4 +673,12 @@ export function compareSegments(A, B) {
   };
 }
 
+// How much less precisely a ground point is known at horizontal distance d (m) from the camera
+// that sees it: 1 close by, ×2 at d = D, growing with d² as the ground footprint of a pixel or
+// of a small angle error does. A far line still constrains (strongly: it is long and far from
+// the pivot), but needs not agree to the centimetre. D <= 0: no scaling.
+export const rangeScale = (d, D) => (D > 0 ? 1 + (d / D) ** 2 : 1);
+// for something seen by two cameras at distances da and db
+export const pairScale = (da, db, D) => Math.sqrt((rangeScale(da, D) ** 2 + rangeScale(db, D) ** 2) / 2);
+
 export { DEG, sub, add, scale, norm, normalize };
