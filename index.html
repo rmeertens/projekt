@@ -99,11 +99,12 @@
     <div id="viewport">
       <canvas id="gl"></canvas>
       <canvas id="overlay"></canvas>
-      <div id="pane2d" class="pane"><span class="pane-title">2D · bird's-eye</span></div>
-      <div id="pane3d" class="pane"><span class="pane-title">3D</span></div>
+      <div id="pane2d" class="pane"><span class="pane-title">2D · bird's-eye <button class="pane-full" data-full="2d" title="Only this view, full screen (F)">⛶</button></span></div>
+      <div id="pane3d" class="pane"><span class="pane-title">3D <button class="pane-full" data-full="3d" title="Only this view, full screen (F)">⛶</button></span></div>
       <div class="layout-switch">
         <button data-layout="2d">2D</button><button data-layout="split" class="on">Split</button><button data-layout="3d">3D</button>
         <button id="btn-fit" title="Fit views to the cameras">Fit</button>
+        <button id="btn-full" title="Full screen (F); Esc to leave">⛶</button>
         <button id="btn-draw" title="Draw a line on the ground in the 2D view: it is added to every camera that sees it (Esc to stop)">✎ Draw line</button>
         <label class="snap" title="Snap the drawn line to the nearest light/dark edge (e.g. one side of a painted line) as each camera sees it; every camera takes the same side"><input id="bev-snap" type="checkbox" checked> snap to edge</label>
       </div>
@@ -227,7 +228,7 @@
   </div>
   <ol>
     <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
-    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment.
+    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <b>⛶</b> next to a view's title (or <kbd>F</kbd>) shows it full screen; <kbd>Esc</kbd> leaves. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment.
       <div class="figs">
         <figure><img src="img/help/bev_before.webp" alt="Bird's-eye view with a misaligned camera" loading="lazy"><figcaption>Demo, bird's-eye view (tinted): the left camera (green) is off by 1.5° yaw and 1° pitch, so its lines and the checkerboard appear doubled.</figcaption></figure>
         <figure><img src="img/help/bev_after.webp" alt="Bird's-eye view after calibration" loading="lazy"><figcaption>The same view after auto-calibration: every line and the checkerboard line up.</figcaption></figure>

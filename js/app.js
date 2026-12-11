@@ -2046,10 +2046,64 @@ $('btn-swap-ab').addEventListener('click', () => {
 });
 updateBlendUI();
 
+// ---- full screen: one view (or both) takes over the whole screen; in the Preview tab
+// the blend bar comes along so the fade slider stays usable
+let fsEl = null, fsPrevLayout = null;
+function updateFsUI() {
+  const L = state.settings.layout;
+  $('btn-full').textContent = fsEl ? '✕' : '⛶';
+  $('btn-full').title = fsEl ? 'Leave full screen (Esc)' : 'Full screen (F); Esc to leave';
+  for (const b of document.querySelectorAll('.pane-full')) {
+    const on = fsEl && L === b.dataset.full;
+    b.textContent = on ? '✕' : '⛶';
+    b.title = on ? 'Leave full screen (Esc)' : 'Only this view, full screen (F)';
+  }
+}
+async function enterFull(layout) {
+  if (layout) { if (!fsEl) fsPrevLayout = state.settings.layout; setLayout(layout); }
+  if (fsEl) return updateFsUI();
+  fsPrevLayout ??= state.settings.layout;
+  const el = state.tab === 'preview' ? $('work') : viewport;
+  fsEl = el;
+  try {
+    if (!el.requestFullscreen) throw new Error('no Fullscreen API');
+    await el.requestFullscreen();
+  } catch { el.classList.add('maxed'); } // e.g. inside an iframe, or iOS
+  updateFsUI(); layoutPanes(); requestRender();
+}
+function exitFull() {
+  if (!fsEl) return;
+  const el = fsEl;
+  fsEl = null;
+  el.classList.remove('maxed');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (fsPrevLayout) setLayout(fsPrevLayout);
+  fsPrevLayout = null;
+  updateFsUI(); layoutPanes(); requestRender();
+}
+document.addEventListener('fullscreenchange', () => {
+  // left with Esc or the browser's own controls
+  if (!document.fullscreenElement && fsEl && !fsEl.classList.contains('maxed')) exitFull();
+});
+$('btn-full').addEventListener('click', () => (fsEl ? exitFull() : enterFull()));
+for (const b of document.querySelectorAll('.pane-full')) {
+  b.addEventListener('pointerdown', (e) => e.stopPropagation()); // not a pan / orbit of the view
+  b.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (fsEl && state.settings.layout === b.dataset.full) exitFull(); else enterFull(b.dataset.full);
+  });
+}
+window.addEventListener('keydown', (e) => {
+  if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
+  if ((e.key === 'f' || e.key === 'F') && state.tab !== 'settings') { fsEl ? exitFull() : enterFull(); e.preventDefault(); }
+  else if (e.key === 'Escape' && fsEl) exitFull();
+});
+
 // ---- main tabs
 const TABS = ['preview', 'lines', 'align', 'settings'];
 function setTab(t) {
   if (!TABS.includes(t)) t = 'preview';
+  if (fsEl && t !== state.tab) exitFull();
   state.tab = t;
   for (const x of TABS) document.body.classList.toggle('tab-' + x, x === t);
   for (const b of document.querySelectorAll('#main-tabs button')) b.classList.toggle('on', b.dataset.tab === t);
@@ -2156,6 +2210,7 @@ function setLayout(layout) {
   if (state.tab in tabLayout) tabLayout[state.tab] = layout;
   document.querySelectorAll('.layout-switch [data-layout]').forEach((x) => x.classList.toggle('on', x.dataset.layout === layout));
   layoutPanes(); requestRender();
+  if (typeof updateFsUI === 'function' && $('btn-full')) updateFsUI();
 }
 document.querySelectorAll('.layout-switch [data-layout]').forEach((b) => b.addEventListener('click', () => setLayout(b.dataset.layout)));
 $('btn-fit').addEventListener('click', fitViews);

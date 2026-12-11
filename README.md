@@ -6,7 +6,7 @@ Live at **https://projekt.meertens.dev** (static site, everything runs in the br
 
 ## What it does
 
-The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2D/3D, blend modes, fade from camera A to B), **Lines** (mark lines in the camera images and pair them across cameras in the *Line pairs* table), **Align** (the alignment table, auto-propose, auto-calibrate, auto-align) and **Settings** (view options, pass thresholds, line detection parameters with a live preview of the detected edges).
+The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2D/3D, blend modes, fade from camera A to B; ⛶ or `F` shows a view full screen), **Lines** (mark lines in the camera images and pair them across cameras in the *Line pairs* table), **Align** (the alignment table, auto-propose, auto-calibrate, auto-align) and **Settings** (view options, pass thresholds, line detection parameters with a live preview of the detected edges).
 
 - Every ground pixel is projected into each camera on the GPU (pinhole/OpenCV or fisheye/Kannala-Brandt) and the images are blended into a **2D bird's-eye view** and a **3D view** with camera frustums.
 - Blend modes: feathered average, tinted per camera, checkerboard, nearest camera, difference A vs B (red/cyan shows misalignment), fade A ↔ B (slider or Play: anything that moves is misaligned).
