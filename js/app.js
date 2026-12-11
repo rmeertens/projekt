@@ -787,6 +787,7 @@ function updateCamAll() {
 $('cam-all').addEventListener('change', (e) => setVisible(() => e.target.checked));
 
 function renderCamList() {
+  queueMicrotask(renderCalInfo);
   const el = $('cam-list');
   updateCamAll();
   if (!state.cams.length) { el.innerHTML = '<p class="empty">No cameras yet.</p>'; return; }
@@ -811,7 +812,7 @@ function renderCamList() {
       setVisible((x) => (x === c ? e.target.checked : x.visible));
     });
     head.querySelector('.tog').addEventListener('click', () => { c.open = !c.open; renderCamList(); });
-    head.querySelector('.lock').addEventListener('click', () => { c.locked = !c.locked; state.pendingLocked = null; renderCamList(); renderTabs(); });
+    head.querySelector('.lock').addEventListener('click', () => toggleLock(c));
     head.querySelector('.nm').addEventListener('click', () => selectCam(i));
     if (c.open) {
       const body = document.createElement('div');
@@ -853,6 +854,38 @@ function renderCamList() {
     el.appendChild(div);
   });
   updateCamBadges();
+}
+
+function toggleLock(c) { c.locked = !c.locked; state.pendingLocked = null; renderCamList(); renderTabs(); }
+
+// Align tab, step 1: lock / unlock cameras right there, and say what will happen
+function renderCalInfo() {
+  const el = $('cal-cams');
+  if (!el) return;
+  el.innerHTML = '';
+  for (const c of state.cams) {
+    const b = document.createElement('button');
+    b.className = c.locked ? 'locked' : '';
+    b.innerHTML = `<i style="background:${c.color}"></i>${esc(c.cam.name)} <span class="st">${c.locked ? '🔒 fixed' : '↻ adjusted'}</span>`;
+    b.title = c.locked ? `${c.cam.name} is a reference: it does not move. Click to unlock.` : `${c.cam.name} will be adjusted. Click to lock it as a reference.`;
+    b.addEventListener('click', () => toggleLock(c));
+    el.appendChild(b);
+  }
+  const locked = state.cams.filter((c) => c.locked), free = state.cams.filter((c) => !c.locked && c.visible);
+  const note = document.createElement('span');
+  note.className = 'note';
+  if (!state.cams.length) note.textContent = 'No cameras loaded.';
+  else if (!locked.length) { note.className += ' warn'; note.textContent = 'Lock at least one camera you trust first.'; }
+  else if (!free.length) { note.className += ' warn'; note.textContent = 'All cameras are locked: nothing would move.'; }
+  else note.textContent = `→ adjusts ${free.map((c) => c.cam.name).join(', ')}`;
+  el.appendChild(note);
+  // how many paired lines Auto-calibrate has to work with
+  const info = $('cal-info-lines');
+  const paired = lastResults.filter((r) => r.pairs.length);
+  if (!paired.length) { info.className = 'cal-info warn'; info.textContent = 'No paired lines yet: mark lines in the Lines tab, or use Auto-align.'; }
+  else { info.className = 'cal-info'; info.textContent = `Now: ${paired.length} paired label${paired.length === 1 ? '' : 's'}, ${paired.reduce((n, r) => n + r.pairs.length, 0)} camera pairs.`; }
+  const t = state.settings.matchTol;
+  $('cal-tols').textContent = [t, t / 2, Math.max(0.08, t / 4)].map((x) => Math.round(x * 100)).join(' → ') + ' cm';
 }
 
 function updateCamBadges() {
@@ -1791,7 +1824,7 @@ function runAutoCalibrate() {
 // once the cameras are closer, wrong matches drop out and new correct ones come in.
 async function autoAlign() {
   if (state.cams.filter((c) => c.imageKey && c.visible).length < 2) return autoMsg('Need at least two cameras with images.', 'err');
-  if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust (🔓 in the camera list): the others are moved to match it.', 'err');
+  if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
   const t0 = performance.now();
   const tol0 = state.settings.matchTol;
@@ -1814,7 +1847,7 @@ async function autoAlign() {
   calUndo = snapshot;
   renderCamList();
   $('btn-undo-cal').hidden = false;
-  autoMsg(`Auto-aligned in ${tols.length} rounds (match tolerance ${tols.map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
+  autoMsg(`Auto-aligned in ${tols.length} rounds (pairing distance ${tols.map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
     + `${r.groups} auto line groups remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} line pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
 }
 function undoAutoCalibrate() {
@@ -1988,6 +2021,7 @@ function updateResults() {
   lastResults = computeResults();
   const el = $('results-body');
   renderGroups();
+  renderCalInfo();
   if (!lastResults.length) {
     el.innerHTML = '<p class="empty">Mark the same ground line in two or more cameras (same label) to compare where they project. Try <b>Load demo</b>.</p>';
     return;
@@ -2065,6 +2099,7 @@ for (const el of document.querySelectorAll('input.match-tol')) {
     if (!isFinite(v)) return;
     state.settings.matchTol = Math.max(0.05, v);
     for (const o of document.querySelectorAll('input.match-tol')) if (o !== el) o.value = el.value;
+    renderCalInfo();
   });
 }
 
@@ -2126,6 +2161,7 @@ function renderDetSettings() {
   $('match-settings').prepend(sliderField(MATCH_TOL_FIELD, () => state.settings.matchTol, (v) => {
     state.settings.matchTol = v;
     $('set-match-tol').value = v; // the Align tab's copy
+    renderCalInfo();
   }));
 }
 renderDetSettings();

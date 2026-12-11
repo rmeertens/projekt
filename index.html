@@ -159,24 +159,54 @@
           </div>
         </div>
         <div class="auto-tools">
-          <div class="row">
-            <button id="btn-autolines" title="Find painted lines in every camera and pair up those seen by two or more cameras">Auto-propose lines</button>
-            <button id="btn-clear-auto" title="Remove all lines labelled 'auto …'">Clear auto</button>
-            <button id="btn-autocal" class="primary" title="Adjust unlocked cameras so that lines with the same label coincide on the ground">Auto-calibrate</button>
-            <button id="btn-autoalign" title="One click: propose lines, auto-calibrate, and repeat twice with a tighter match tolerance. Replaces the auto lines.">Auto-align ⟳</button>
-            <button id="btn-undo-cal" hidden>Undo</button>
+          <div class="cal-step">
+            <div class="cal-num">1</div>
+            <div class="cal-body">
+              <b>Pick the reference.</b> Locked cameras (🔒) stay exactly where they are; every unlocked camera is turned until its lines match theirs. Click a camera to switch it between <i>fixed</i> and <i>adjusted</i>:
+              <div id="cal-cams" class="cal-cams"></div>
+              <div class="opt-params">
+                <span title="Which extrinsics the unlocked cameras may change">Unlocked cameras may change:</span>
+                <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
+                <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
+                <label><input id="opt-roll" type="checkbox" checked>roll</label>
+                <label><input id="opt-x" type="checkbox">x</label>
+                <label><input id="opt-y" type="checkbox">y</label>
+                <label><input id="opt-z" type="checkbox">z</label>
+              </div>
+            </div>
           </div>
-          <div class="opt-params">
-            <span title="Which extrinsics auto-calibration may change on unlocked cameras">fit:</span>
-            <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
-            <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
-            <label><input id="opt-roll" type="checkbox" checked>roll</label>
-            <label><input id="opt-x" type="checkbox">x</label>
-            <label><input id="opt-y" type="checkbox">y</label>
-            <label><input id="opt-z" type="checkbox">z</label>
-            <label title="How far apart (m) the same line may land in two cameras to still be paired / snapped">match ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m</label>
+          <div class="cal-step">
+            <div class="cal-num">2</div>
+            <div class="cal-body">
+              <b>Run one of the two.</b> Both only move the unlocked cameras; <i>Undo</i> puts them back.
+              <div class="cal-card">
+                <button id="btn-autocal" class="primary" title="Turn the unlocked cameras until the already paired lines coincide on the ground">Auto-calibrate</button>
+                <div><b>Uses your paired lines.</b> Takes the lines that already have the same label in two or more cameras (the table below, your own and <i>auto</i> ones) and turns the unlocked cameras until those copies land on top of each other on the ground. The lines themselves are not changed. <span id="cal-info-lines" class="cal-info"></span></div>
+              </div>
+              <div class="cal-card">
+                <button id="btn-autoalign" class="primary" title="Find painted lines, pair them across cameras, calibrate; three rounds">Auto-align ⟳</button>
+                <div><b>Needs no lines.</b> Finds the painted lines in every camera itself, pairs those seen by two cameras (as <i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (<span id="cal-tols">40 → 20 → 10 cm</span>): once the cameras are closer, wrong pairs drop out. Your own lines are kept and used too; earlier <i>auto</i> lines are replaced.
+                  <label class="cal-tol" title="How far apart (m) the same line may land in two cameras to still be paired; the first round uses this, later rounds half and a quarter">first round pairs lines ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m apart</label>
+                </div>
+              </div>
+              <div class="row"><button id="btn-undo-cal" hidden title="Put the cameras back where they were before the last Auto-calibrate / Auto-align">↶ Undo calibration</button></div>
+              <div id="auto-msg" class="msg"></div>
+            </div>
           </div>
-          <div id="auto-msg" class="msg"></div>
+          <div class="cal-step">
+            <div class="cal-num">3</div>
+            <div class="cal-body">
+              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>Fade A ↔ B</i>). Keep it with <i>Download calibration</i> in the camera list.
+              <details class="cal-more">
+                <summary>Only find lines, without moving cameras</summary>
+                <div class="row">
+                  <button id="btn-autolines" title="Find painted lines in every camera and pair up those seen by two or more cameras">Auto-propose lines</button>
+                  <button id="btn-clear-auto" title="Remove all lines labelled 'auto …'">Clear auto</button>
+                </div>
+                <p>Adds the painted lines seen by two or more cameras as <i>auto 1, auto 2…</i> so you can check them (and delete wrong ones) in the Lines tab before running <i>Auto-calibrate</i>.</p>
+              </details>
+            </div>
+          </div>
         </div>
         <div id="results-body"><p class="empty">Mark the same ground line in two or more cameras to compare where they project.</p></div>
       </div>
@@ -245,8 +275,12 @@
     <li><b>Edit lines</b>: lines you draw in the image snap to the nearest light/dark edge (<i>snap to edge</i>). Click a line to select it, in the image or in the 2D/3D view, or click its row in the table; a small bar lets you rename it, snap it, delete it, or <b>pair</b> it. <b>Pairing</b> (giving lines in different cameras the same label) can be done three ways: the bar lists the closest lines of other cameras (<i>L3 · 12 cm</i>), one click pairs; or, with a line selected, click another camera's dashed line in the image; or select a line in the 2D/3D view and Shift-click another camera's line there. <i>Unpair</i> gives a line a label of its own again. Clicking a dashed line with nothing selected makes its label the one for your next drag. Each drag adds one new line, so you can mark several lines in a row; <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> (or ↶) undoes a line you got wrong, <kbd>⇧⌘Z</kbd> / <kbd>Ctrl+Y</kbd> (or ↷) redoes. Every line change can be undone: drawing, deleting, pairing, snapping, auto-propose. Its label is picked for you: the label of a line another camera already has on the same stretch of paint (within <i>match ≤</i>), else the next free one. If it got a new label but another camera has a line close by, a bar at the top of the image asks <i>Same line as L3 · front · 42 cm?</i>: click it or press <kbd>Enter</kbd> to pair them. If it was paired automatically, the bar offers <i>Not the same</i>. Dashed lines of other cameras that this camera does not have yet are always labelled. To give a line a specific label, type it in <i>Line label</i> or click a label chip first; a line with that label in the same camera is then replaced. Drag the selected line's end handles to adjust it, Alt-drag to move it, arrow keys nudge it (Shift: ×10), <kbd>Del</kbd> deletes, <kbd>Esc</kbd> deselects.</li>
     <li><b>Pair lines</b> in the <i>Line pairs</i> table of the Lines tab: one row per label, one column per camera, a dot per marked line. Click a dot to open that line; with a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row. <i>only unpaired</i> lists the lines that no other camera has yet.</li>
     <li><b>Show / hide cameras</b> with the boxes in the camera list (<i>all cameras</i> toggles every one; Alt-click shows only that camera). Lines of hidden cameras are kept but not drawn, compared, or used for auto-calibration.</li>
-    <li><b>Auto-calibrate</b> (<b>Align</b> tab, key <kbd>3</kbd>, with the full table of camera pairs; double-click a row to open it in the Lines tab): lock (🔒) the cameras you trust; they stay fixed and act as the reference. <i>Auto-calibrate</i> then adjusts the unlocked cameras (by default yaw, pitch and roll) so that lines with the same label coincide on the ground, robust to a few wrong pairs. The result lands in the cameras' adjustment sliders; <i>Undo</i> reverts it. <i>Auto-align ⟳</i> does it all in one click: propose lines, calibrate, and repeat twice with a tighter match tolerance (wrong pairs drop out once the cameras are closer). Raise <i>match ≤</i> if your cameras are far off.
-      <div class="figs one"><figure><img src="img/help/autocal.svg" alt="Auto-calibration with locked cameras" loading="lazy"></figure></div></li>
+    <li><b>Auto-calibrate or Auto-align</b> (<b>Align</b> tab, key <kbd>3</kbd>). First pick the reference: click cameras to make them <i>fixed</i> (🔒; they never move) or <i>adjusted</i> (↻). Then:
+      <ul>
+        <li><i>Auto-calibrate</i> uses the lines that are <b>already paired</b> (same label in two or more cameras, your own and <i>auto</i> ones) and turns the adjusted cameras (by default yaw, pitch and roll) until those copies land on top of each other on the ground, robust to a few wrong pairs. The lines are not changed.</li>
+        <li><i>Auto-align ⟳</i> needs <b>no lines</b>: it finds the painted lines in every camera, pairs those seen by two cameras (<i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (40 → 20 → 10 cm by default), since wrong pairs drop out once the cameras are closer. Raise the first-round distance if your cameras are far off.</li>
+      </ul>
+      Both write the result into the cameras' adjustment sliders; <i>Undo calibration</i> puts them back. <i>Only find lines</i> (Auto-propose) adds the auto lines without moving any camera, so you can check them first. Double-click a row of the table to open that line in the Lines tab.</li>
     <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>4</kbd>): the camera image there shows the edges the detector finds (yellow) and updates while you drag the sliders for contrast, length, range and the other parameters (or type a value next to them). View options and the pass thresholds are there too.</li>
     <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
   </ol>
