@@ -801,6 +801,7 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
     msg.textContent = '✗ ' + e.message;
     return false;
   }
+  restoreAfter();
   const old = Object.fromEntries(state.cams.map((c) => [c.cam.name, c]));
   const oldFrame = state.frames[state.frame]?.name, oldCmp = state.frames[state.cmpFrame]?.name;
   state.frames = parsed.frames.length ? parsed.frames : [implicitFrame()];
@@ -1207,20 +1208,21 @@ function renderCamList() {
       const h1 = document.createElement('div'); h1.className = 'sub'; h1.textContent = 'Extrinsics (relative)';
       const grid = document.createElement('div'); grid.className = 'nudge';
       for (const [key, unit, range, step] of NUDGES) {
-        sliderRow(grid, key, unit, range, step, () => cam.nudge[key], (v) => { cam.nudge[key] = v; applyNudge(cam); }, c.locked);
+        sliderRow(grid, key, unit, range, step, () => cam.nudge[key], (v) => { cam.nudge[key] = v; applyNudge(cam); }, c.locked || !!beforeStash);
       }
       const h2 = document.createElement('div'); h2.className = 'sub'; h2.textContent = 'Intrinsics (px, relative)';
       const grid2 = document.createElement('div'); grid2.className = 'nudge';
       const b = cam.baseIntr;
       const fr = Math.max(1, Math.round(b.fx * 0.05)), cr = Math.max(1, Math.round((cam.calibWidth || cam.width) * 0.03));
       for (const [key, range] of [['fx', fr], ['fy', fr], ['cx', cr], ['cy', cr]]) {
-        sliderRow(grid2, key, 'px', range, 0.1, () => cam.intrNudge[key], (v) => { cam.intrNudge[key] = v; applyNudge(cam); }, c.locked);
+        sliderRow(grid2, key, 'px', range, 0.1, () => cam.intrNudge[key], (v) => { cam.intrNudge[key] = v; applyNudge(cam); }, c.locked || !!beforeStash);
       }
       body.append(h1, grid, h2, grid2);
       const row = document.createElement('div'); row.className = 'row';
       const reset = document.createElement('button'); reset.textContent = 'Reset this camera';
-      reset.disabled = c.locked;
+      reset.disabled = c.locked || !!beforeStash;
       if (c.locked) { const note = document.createElement('div'); note.className = 'meta'; note.textContent = 'Locked. Unlock (🔓) to change it.'; body.append(note); }
+      else if (beforeStash) { const note = document.createElement('div'); note.className = 'meta'; note.textContent = 'Showing the calibration before your adjustments. Click After (or press B) to change it.'; body.append(note); }
       reset.addEventListener('click', () => {
         for (const k in cam.nudge) cam.nudge[k] = 0;
         for (const k in cam.intrNudge) cam.intrNudge[k] = 0;
@@ -1279,8 +1281,44 @@ function updateCamBadges() {
     if (meta) meta.innerHTML = camMeta(c);
   });
   const any = state.cams.some((c) => isNudged(c.cam));
-  $('nudge-bar').hidden = !any;
+  $('nudge-bar').hidden = !any && !beforeStash;
+  $('nudge-bar').classList.toggle('before', !!beforeStash);
+  $('nudge-bar-msg').textContent = beforeStash
+    ? `Showing the calibration as loaded, before your adjustments (${beforeStash.filter((s) => s.moved).length} camera(s) adjusted).`
+    : 'Cameras adjusted.';
+  $('btn-show-before').setAttribute('aria-pressed', String(!!beforeStash));
+  $('btn-show-after').setAttribute('aria-pressed', String(!beforeStash));
 }
+
+// Before / After: show everything (views, lines, Align numbers) with the calibration as loaded.
+// The adjustments are kept aside and put back by After, and before anything that changes or
+// writes the calibration (sliders are disabled meanwhile).
+let beforeStash = null;
+function restoreAfter() {
+  if (!beforeStash) return false;
+  state.cams.forEach((c, i) => { const s = beforeStash[i]; if (s) { c.cam.nudge = s.nudge; c.cam.intrNudge = s.intr; applyNudge(c.cam); } });
+  beforeStash = null;
+  return true;
+}
+function showBefore(on) {
+  if (on === !!beforeStash) return;
+  if (on) {
+    if (!state.cams.some((c) => isNudged(c.cam))) return;
+    beforeStash = state.cams.map((c) => ({ nudge: { ...c.cam.nudge }, intr: { ...c.cam.intrNudge }, moved: isNudged(c.cam) }));
+    for (const c of state.cams) {
+      for (const k in c.cam.nudge) c.cam.nudge[k] = 0;
+      for (const k in c.cam.intrNudge) c.cam.intrNudge[k] = 0;
+      applyNudge(c.cam);
+    }
+  } else restoreAfter();
+  onCameraMoved(); renderCamList(); updateCamBadges();
+}
+$('btn-show-before').addEventListener('click', () => showBefore(true));
+$('btn-show-after').addEventListener('click', () => showBefore(false));
+// anything that changes or writes the calibration acts on the adjusted one
+document.addEventListener('click', (e) => {
+  if (beforeStash && e.target.closest('#btn-autocal, #btn-autoalign, #btn-undo-cal, #btn-reset-all, #btn-dl-calib2, #btn-bake, #btn-export, #btn-share')) showBefore(false);
+}, true);
 
 let movedTimer = null;
 function onCameraMoved() {
@@ -2921,6 +2959,7 @@ window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
   if ((e.key === 'f' || e.key === 'F') && state.tab !== 'settings') { fsEl ? exitFull() : enterFull(); e.preventDefault(); }
   else if (e.key === 'Escape' && fsEl) exitFull();
+  else if ((e.key === 'b' || e.key === 'B') && !$('nudge-bar').hidden) showBefore(!beforeStash);
   else if ((e.key === 'l' || e.key === 'L') && state.tab === 'preview') { const el = $('set-pv-lines'); el.checked = !el.checked; el.dispatchEvent(new Event('change')); }
 });
 

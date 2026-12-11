@@ -268,7 +268,14 @@ a.btn:hover { border-color: #3d475b; background: #232938; }
 .url-row input { flex: 1; background: #0f131a; border: 1px solid var(--line); border-radius: 5px; padding: 4px 6px; min-width: 0; }
 .nudge-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; background: #13283a; border: 1px solid #1f5d82; border-radius: 7px; padding: 6px 8px; margin-bottom: 8px; font-size: 12px; }
 .nudge-bar[hidden] { display: none; }
-.nudge-bar span { flex-basis: 100%; color: var(--accent); }
+.nudge-bar #nudge-bar-msg { flex-basis: 100%; color: var(--accent); }
+.nudge-bar.before { background: #2e2614; border-color: #7a5c1e; }
+.nudge-bar.before #nudge-bar-msg { color: #f0c060; }
+.seg { display: inline-flex; }
+.seg button { border-radius: 0; }
+.seg button:first-child { border-radius: 5px 0 0 5px; }
+.seg button:last-child { border-radius: 0 5px 5px 0; margin-left: -1px; }
+.seg button[aria-pressed="true"] { background: var(--accent); color: #06121c; border-color: var(--accent); }
 .cam-body .sub { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; margin: 8px 0 4px; }
 .cam-body .meta b { color: var(--text); font-weight: 600; }
 dialog#share {
