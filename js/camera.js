@@ -283,6 +283,10 @@ export function parseFrames(list, worldUp = 'z', warnings = []) {
     return { name, R: Ri, t: ti, images, cams, time: f.time ?? f.timestamp ?? f.stamp ?? null };
   });
   if (!raw.length) return [];
+  // odometry without height (nuScenes zeroes it): every frame at the same z while the rig tilts
+  const tilt = (R) => Math.acos(Math.max(-1, Math.min(1, R[8])));
+  const noHeight = raw.length > 1 && raw.every((f) => Math.abs(f.t[2] - raw[0].t[2]) < 1e-6) && raw.some((f) => tilt(f.R) > 0.001);
+  for (const f of raw) f.noHeight = noHeight;
   // express everything in the first frame's rig frame (odometry often has a far-away origin)
   const R0T = M3.T(raw[0].R), t0 = raw[0].t;
   const rel = (p) => ({ R: M3.mul(R0T, p.R), t: M3.mv(R0T, sub(p.t, t0)) });
@@ -546,13 +550,84 @@ export function pixelRayWorld(cam, u, v) {
   return r ? M3.mv(cam.R, r) : null;
 }
 
-// pixel -> point on the plane z = h, or null if the ray does not hit it in front of the camera
+// The ground a camera sees (h = ground_height, in the rig's frame). Without frames: the plane
+// z = h. In a sequence one flat plane at the first frame's height puts each frame's paint
+// elsewhere when the road climbs (a camera 10 cm too high over the ground moves paint 10 m away
+// by ~60 cm), so groundOpts.mode picks the ground of a sequence:
+//   'path'  one road surface for every frame, along the rig's path: near each frame it is that
+//           frame's ground plane (z = h of the rig, tilted with it), blended between frames
+//           along the path. Shared by all frames, so the same paint lands on the same spot
+//   'rig'   each frame its own plane: z = h of the rig in that frame (includes body pitch / roll)
+//   'flat'  the plane z = h for every frame
+// setGroundPath(frames, h) stores the path for 'path'.
+export const groundOpts = { mode: 'path', path: null };
+export function setGroundPath(frames, h) {
+  const pts = [];
+  for (const f of frames || []) {
+    if (!f?.R || f.implicit) continue;
+    const n = [f.R[2], f.R[5], f.R[8]], g = add(f.t, scale(n, h)); // the ground under the rig origin
+    const last = pts[pts.length - 1];
+    if (last && Math.hypot(g[0] - last[0], g[1] - last[1]) < 0.5) continue; // standing still: one point
+    pts.push([g[0], g[1], g[2], ...n, n[0] * g[0] + n[1] * g[1] + n[2] * g[2]]); // x y z, plane nx ny nz d
+  }
+  groundOpts.path = pts.length ? pts : null;
+  groundOpts.h = h;
+}
+// height of the path surface at (x, y): on the nearest path segment, the blend of its two ends'
+// ground planes by the position along it (past the ends: the end's plane)
+const plZ = (q, x, y) => (q[6] - q[3] * x - q[4] * y) / q[5];
+export function pathZ(P, x, y) {
+  if (P.length === 1) return plZ(P[0], x, y);
+  let best = Infinity, z = 0;
+  for (let i = 0; i + 1 < P.length; i++) {
+    const a = P[i], b = P[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L2));
+    const d = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
+    if (d < best - 1e-9) { best = d; z = (1 - t) * plZ(a, x, y) + t * plZ(b, x, y); }
+  }
+  return z;
+}
+// a camera's pose in its frame (per-camera pose if the frame has one), or null
+export function camFramePose(cam) {
+  const f = cam?.framePose;
+  return f ? (cam.name != null && f.cams?.[cam.name]) || f : null;
+}
+// the ground of a frame pose p as a function (x, y) -> z, plus a GPU description:
+// {z, mode: 0 plane / 1 path, plane: [nx, ny, nz, d] (n·X = d)}
+export function groundFor(p, h) {
+  if (p?.R && groundOpts.mode === 'rig') {
+    const n = [p.R[2], p.R[5], p.R[8]], d = h + n[0] * p.t[0] + n[1] * p.t[1] + n[2] * p.t[2];
+    return { z: (x, y) => (d - n[0] * x - n[1] * y) / n[2], mode: 0, plane: [...n, d] };
+  }
+  if (p && groundOpts.mode === 'path' && groundOpts.path) {
+    const P = groundOpts.path;
+    return { z: (x, y) => pathZ(P, x, y), mode: 1, plane: [0, 0, 1, h] };
+  }
+  return { z: () => h, mode: 0, plane: [0, 0, 1, h] };
+}
+export const groundOf = (cam, h) => groundFor(camFramePose(cam), h);
+export const onGround = (cam, h, x, y) => [x, y, groundOf(cam, h).z(x, y)];
+
+// where the ray C + s·d (s > 0) meets the ground z(x, y), or null (Newton on s; exact for a plane)
+export function rayToGround(C, d, z) {
+  const f = (s) => C[2] + s * d[2] - z(C[0] + s * d[0], C[1] + s * d[1]);
+  if (Math.abs(d[2]) < 1e-12) return null;
+  let s = (z(C[0], C[1]) - C[2]) / d[2];
+  for (let it = 0; it < 8 && isFinite(s); it++) {
+    const e = 1e-3, fs = f(s), df = (f(s + e) - fs) / e;
+    if (Math.abs(df) < 1e-12) return null;
+    const s1 = s - fs / df;
+    if (Math.abs(s1 - s) < 1e-7) { s = s1; break; }
+    s = s1;
+  }
+  if (!(s > 0) || !isFinite(s)) return null;
+  return [C[0] + s * d[0], C[1] + s * d[1], C[2] + s * d[2]];
+}
+
+// pixel -> point on the camera's ground (above), or null if the ray does not hit it in front
 export function pixelToGround(cam, u, v, h) {
   const d = pixelRayWorld(cam, u, v);
-  if (!d || Math.abs(d[2]) < 1e-9) return null;
-  const s = (h - cam.C[2]) / d[2];
-  if (s <= 0) return null;
-  return add(cam.C, scale(d, s));
+  return d ? rayToGround(cam.C, d, groundOf(cam, h).z) : null;
 }
 
 export function inImage(cam, px, margin = 0) {

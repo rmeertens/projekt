@@ -3,6 +3,7 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
+  groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround,
 } from './camera.js';
 import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
@@ -40,7 +41,7 @@ const state = {
   pendingLocked: null,
   calibRootText: '',
   settings: {
-    blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, up: 'x', gridStep: 1,
+    blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, groundMode: 'auto', up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
     imgMode: 'raw', rectFov: 160, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
@@ -190,13 +191,48 @@ function sceneBounds() {
   return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, ext: Math.max(x1 - x0, y1 - y0) + 2 * state.settings.maxRange };
 }
 
+// Ground: in a sequence the ground follows the rig's path (or each frame's pose): groundOf /
+// groundFor in camera.js. The views draw on the current frame's ground, curGround().
+// auto: each frame's pose when the odometry has no height (frames' heights would be wrong
+// relative to each other), else the path surface
+const groundModeUsed = () => state.settings.groundMode !== 'auto' ? state.settings.groundMode : state.frames.some((f) => f.noHeight) ? 'rig' : 'path';
+function syncGround() {
+  groundOpts.mode = groundModeUsed();
+  const hint = $('ground-mode-hint');
+  if (hint) hint.textContent = !multiFrame() ? '' : state.settings.groundMode === 'auto'
+    ? (groundOpts.mode === 'rig' ? 'auto: each frame\'s pose (the odometry has no height)' : 'auto: follows the path') : '';
+  setGroundPath(state.frames, state.settings.groundZ);
+}
+const frameGround = (k) => { const f = state.frames[k]; return groundFor(f && !f.implicit ? f : null, state.settings.groundZ); };
+const curGround = () => frameGround(state.frame);
+// a point (x, y) on a camera's ground
+const gp = (cam, x, y) => onGround(cam, state.settings.groundZ, x, y);
+// where a three.js ray meets the current ground
+const rayGround = (ray) => rayToGround(ray.origin.toArray(), ray.direction.toArray(), curGround().z);
+// shape the ground mesh and grid to the current frame's ground (flat without a sequence)
+function placeGround() {
+  const z = curGround().z, flat = curGround().mode === 0 && z(0, 0) === z(1, 0) && z(0, 0) === z(0, 1);
+  const pos = ground.geometry.attributes.position, { x: px, y: py } = ground.position;
+  for (let i = 0; i < pos.count; i++) pos.setZ(i, z(pos.getX(i) + px, pos.getY(i) + py));
+  pos.needsUpdate = true;
+  ground.geometry.computeBoundingSphere();
+  for (const obj of gridObj.children) {
+    const a = obj.userData.flat, p = obj.geometry.attributes.position;
+    if (!a) continue;
+    for (let i = 0; i < p.count; i++) p.setZ(i, flat ? a[i * 3 + 2] : z(a[i * 3], a[i * 3 + 1]) + 0.005);
+    p.needsUpdate = true;
+  }
+  requestRender();
+}
+
 function rebuildGround() {
   bakeDirty = true;
+  syncGround();
   const { cx, cy, ext } = sceneBounds();
   const g = state.settings.groundZ;
   ground.geometry.dispose();
-  ground.geometry = new THREE.PlaneGeometry(ext, ext);
-  ground.position.set(cx, cy, g);
+  ground.geometry = new THREE.PlaneGeometry(ext, ext, 96, 96); // (vertices follow the ground: placeGround)
+  ground.position.set(cx, cy, 0);
 
   gridObj.clear();
   if (state.settings.grid) {
@@ -205,14 +241,22 @@ function rebuildGround() {
     const minor = [], major = [];
     const n0x = Math.ceil((cx - half) / step), n1x = Math.floor((cx + half) / step);
     const n0y = Math.ceil((cy - half) / step), n1y = Math.floor((cy + half) / step);
-    if ((n1x - n0x) + (n1y - n0y) < 4000) {
-      for (let i = n0x; i <= n1x; i++) (i % 5 ? minor : major).push(i * step, cy - half, g, i * step, cy + half, g);
-      for (let i = n0y; i <= n1y; i++) (i % 5 ? minor : major).push(cx - half, i * step, g, cx + half, i * step, g);
+    // on a ground that is not flat (sequences) the lines are cut into pieces that follow it
+    const pieces = multiFrame() && groundModeUsed() !== 'flat' ? Math.max(1, Math.min(60, Math.round(ext / 1.5))) : 1;
+    const seg = (arr, x0, y0, x1, y1) => {
+      for (let k = 0; k < pieces; k++) arr.push(x0 + ((x1 - x0) * k) / pieces, y0 + ((y1 - y0) * k) / pieces, g, x0 + ((x1 - x0) * (k + 1)) / pieces, y0 + ((y1 - y0) * (k + 1)) / pieces, g);
+    };
+    if (((n1x - n0x) + (n1y - n0y)) * pieces < 40000) {
+      for (let i = n0x; i <= n1x; i++) seg(i % 5 ? minor : major, i * step, cy - half, i * step, cy + half);
+      for (let i = n0y; i <= n1y; i++) seg(i % 5 ? minor : major, cx - half, i * step, cx + half, i * step);
     }
     const mk = (arr, color, opacity) => {
       const geo = new THREE.BufferGeometry();
       geo.setAttribute('position', new THREE.Float32BufferAttribute(arr, 3));
-      return new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+      geo.userData = {};
+      const o = new THREE.LineSegments(geo, new THREE.LineBasicMaterial({ color, transparent: true, opacity, depthWrite: false }));
+      o.userData.flat = arr.slice();
+      return o;
     };
     gridObj.add(mk(minor, 0xffffff, 0.12), mk(major, 0xffffff, 0.28));
     const axes = mk([0, 0, g, 2, 0, g], 0xff4444, 1);
@@ -220,7 +264,7 @@ function rebuildGround() {
     gridObj.add(axes, axesY);
     gridObj.position.z = 0.002;
   }
-  requestRender();
+  placeGround();
 }
 
 function rebuildFrustums() {
@@ -274,16 +318,16 @@ function rebuildFrustums() {
   }
   // a sequence: the rig's path through the frames, the current frame marked
   if (multiFrame()) {
-    const g = state.settings.groundZ + 0.03;
+    const fz = (k) => frameGround(k).z(state.frames[k].t[0], state.frames[k].t[1]) + 0.03; // on that frame's ground
     const path = [];
-    state.frames.forEach((f, k) => { if (k) path.push(...state.frames[k - 1].t.slice(0, 2), g, f.t[0], f.t[1], g); });
+    state.frames.forEach((f, k) => { if (k) path.push(...state.frames[k - 1].t.slice(0, 2), fz(k - 1), f.t[0], f.t[1], fz(k)); });
     const pg = new THREE.BufferGeometry();
     pg.setAttribute('position', new THREE.Float32BufferAttribute(path, 3));
     frustumObj.add(new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 })));
     state.frames.forEach((f, k) => {
       const cur = k === state.frame, cmp = k === state.cmpFrame && cmpFrames();
       const m = new THREE.Mesh(new THREE.SphereGeometry(L * (cur ? 0.14 : 0.08), 12, 8), new THREE.MeshBasicMaterial({ color: cur ? 0xffffff : cmp ? 0xffca3a : 0x8b96a8 }));
-      m.position.set(f.t[0], f.t[1], g);
+      m.position.set(f.t[0], f.t[1], fz(k));
       frustumObj.add(m);
     });
   }
@@ -553,7 +597,7 @@ function drawOverlay(rects, dpr) {
       if (!c) continue;
       const seg = overlaySeg(l);
       if (!seg) continue;
-      const A = [seg[0][0], seg[0][1], g], B = [seg[1][0], seg[1][1], g];
+      const A = [seg[0][0], seg[0][1], seg[0][2] + 0.01], B = [seg[1][0], seg[1][1], seg[1][2] + 0.01]; // on its frame's ground
       const s = projSeg(A, B, cam, r);
       if (!s) continue;
       const sel = state.selectedLabel === l.label, other = !inCurFrame(l); // other frames: thinner
@@ -577,7 +621,7 @@ function drawOverlay(rects, dpr) {
       }
       if (multiFrame() && state.settings.frustums) state.frames.forEach((f, i) => {
         if (i === state.frame) return;
-        const p = projPt([f.t[0], f.t[1], state.settings.groundZ], cam, r);
+        const p = projPt([f.t[0], f.t[1], frameGround(i).z(f.t[0], f.t[1])], cam, r);
         if (p) tag(ctx, f.name, p[0], p[1] + 14, i === state.cmpFrame && cmpFrames() ? '#ffca3a' : '#8b96a8', '#0b0d12aa');
       });
     }
@@ -621,8 +665,7 @@ function onPaneMove(e, cam) {
   const el = e.currentTarget, rect = el.getBoundingClientRect();
   const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(ndc, cam);
-  const plane = new THREE.Plane(new THREE.Vector3(0, 0, 1), -state.settings.groundZ);
-  const hit = raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+  const h = rayGround(raycaster.ray), hit = h && { x: h[0], y: h[1], z: h[2] };
   if (!hit) { state.hover = null; $('readout').textContent = ''; return; }
   state.hover = [hit.x, hit.y, hit.z];
   const seen = state.cams.filter((c) => {
@@ -726,6 +769,7 @@ function applyFrame() {
     c.cam.framePose = f && !f.implicit ? f : null;
     applyNudge(c.cam);
   }
+  syncGround(); placeGround();
 }
 
 function renderUnmatched(per) {
@@ -1035,7 +1079,7 @@ function saveLines() { try { localStorage.setItem('projekt.lines', JSON.stringif
 // view settings that can travel in a bundle or in URL parameters
 const SETTING_INPUTS = {
   blend: 'set-blend', maxRange: 'set-range', groundZ: 'set-ground', up: 'set-up', gridStep: 'set-gridstep', checker: 'set-checker',
-  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', previewLines: 'set-pv-lines', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
+  grid: 'set-grid', imgGrid: 'set-imggrid', frustums: 'set-frustums', labels: 'set-labels', groundMode: 'set-ground-mode', previewLines: 'set-pv-lines', thrAngle: 'set-thr-angle', thrDist: 'set-thr-dist',
 };
 function applySettings(s) {
   for (const [k, id] of Object.entries(SETTING_INPUTS)) {
@@ -1321,7 +1365,7 @@ function rectIntrinsics(cam) {
 function viewCam(c) {
   const cam = c.cam;
   if (state.settings.imgMode !== 'rect') return cam;
-  return { name: cam.name, model: 'pinhole', dist: [0, 0, 0, 0, 0, 0, 0, 0], skew: 0, maxFov: (89.5 * Math.PI) / 180, R: cam.R, C: cam.C, ...rectIntrinsics(cam) };
+  return { name: cam.name, model: 'pinhole', dist: [0, 0, 0, 0, 0, 0, 0, 0], skew: 0, maxFov: (89.5 * Math.PI) / 180, R: cam.R, C: cam.C, framePose: cam.framePose, ...rectIntrinsics(cam) };
 }
 function rawToView(c, v, p) {
   if (v === c.cam) return p;
@@ -1459,8 +1503,8 @@ function drawImageInner() {
       for (let k = Math.ceil((c0 - R) / step); k <= Math.floor((c0 + R) / step); k++) {
         const val = k * step;
         const isAxis = Math.abs(val) < 1e-9, major = k % 5 === 0;
-        const A = axis ? [cx - R, val, g] : [val, cy - R, g];
-        const B = axis ? [cx + R, val, g] : [val, cy + R, g];
+        const A = axis ? gp(v, cx - R, val) : gp(v, val, cy - R);
+        const B = axis ? gp(v, cx + R, val) : gp(v, val, cy + R);
         ctx.strokeStyle = isAxis ? (axis ? '#ff5555cc' : '#55ff55cc') : major ? '#ffffff88' : '#ffffff40';
         polyline(ctx, sampleGroundInto(v, A, B, n), v, { maxJump: jump });
       }
@@ -1497,7 +1541,7 @@ function drawImageInner() {
     const segs = detectedSegments(c);
     ctx.lineWidth = 1.6;
     for (const sg of segs) {
-      const pts = sampleGroundInto(v, [sg.a[0], sg.a[1], g], [sg.b[0], sg.b[1], g], 24);
+      const pts = sampleGroundInto(v, gp(v, sg.a[0], sg.a[1]), gp(v, sg.b[0], sg.b[1]), 24);
       ctx.strokeStyle = '#000a'; ctx.lineWidth = 3.2; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
       ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 1.6; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     }
@@ -1905,7 +1949,7 @@ function snapLineInImage(c, line) {
     const vp = r0 && visiblePart(c, r0.a, r0.b, { range: false, minLen: 0.05 });
     if (!vp) continue;
     const r = { a: vp[0], b: vp[1] };
-    const a = worldToPixel(c.cam, [r.a[0], r.a[1], g]), b = worldToPixel(c.cam, [r.b[0], r.b[1], g]);
+    const a = worldToPixel(c.cam, gp(c.cam, r.a[0], r.a[1])), b = worldToPixel(c.cam, gp(c.cam, r.b[0], r.b[1]));
     if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) { line.a = a; line.b = b; roundLine(line); return true; }
   }
   return false;
@@ -2231,7 +2275,7 @@ function detection(c, k = state.frame) {
   const cam = camAt(c, k), slot = `${cam.name}@${k}`;
   const det = state.settings.det;
   const range = Math.min(state.settings.maxRange, det.range);
-  const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, det.cell, det.minPx, det.minThr].join('|');
+  const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, groundOpts.mode, groundOpts.path?.length, det.cell, det.minPx, det.minThr].join('|');
   const hit = detCache.get(slot);
   if (hit && hit.key === key && hit.source === im.source) return hit.P;
   const raster = groundRaster(cam, luminance(im.source), { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx });
@@ -2284,7 +2328,7 @@ function proposeLines(tol) {
       const { c, k } = usable[ci], cam = camAt(c, k);
       const im = state.images.get(c.frameKeys?.[k] ?? c.imageKey);
       const s = det.refine ? refineInImage(cam, luminance(im.source), seg, g, { searchM: det.searchM }) : seg;
-      const a = worldToPixel(cam, [s.a[0], s.a[1], g]), b = worldToPixel(cam, [s.b[0], s.b[1], g]);
+      const a = worldToPixel(cam, gp(cam, s.a[0], s.a[1])), b = worldToPixel(cam, gp(cam, s.b[0], s.b[1]));
       if (a && b && inImage(cam, a, 1) && inImage(cam, b, 1)) {
         made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)), ...(frameName(k) ? { frame: frameName(k) } : {}) });
       }
@@ -2446,8 +2490,7 @@ function groundAt(e, cam) {
   const rect = e.currentTarget.getBoundingClientRect();
   const ndc = new THREE.Vector2(((e.clientX - rect.left) / rect.width) * 2 - 1, -((e.clientY - rect.top) / rect.height) * 2 + 1);
   raycaster.setFromCamera(ndc, cam);
-  const hit = raycaster.ray.intersectPlane(new THREE.Plane(new THREE.Vector3(0, 0, 1), -state.settings.groundZ), new THREE.Vector3());
-  return hit ? [hit.x, hit.y, hit.z] : null;
+  return rayGround(raycaster.ray);
 }
 $('pane2d').addEventListener('pointerdown', (e) => {
   if (!state.drawMode || e.button !== 0) return;
@@ -2484,7 +2527,7 @@ function lineNearScreen(k, cx, cy) {
   // the lines as drawn on the views (overlayLines / overlaySeg), none if the Preview hides them
   for (const l of state.tab === 'preview' && !state.settings.previewLines ? [] : overlayLines()) {
     const seg = overlaySeg(l);
-    const sp = seg && projSeg([seg[0][0], seg[0][1], g], [seg[1][0], seg[1][1], g], cam, r);
+    const sp = seg && projSeg([seg[0][0], seg[0][1], seg[0][2] + 0.01], [seg[1][0], seg[1][1], seg[1][2] + 0.01], cam, r);
     if (!sp) continue;
     const [p, q] = sp, dx = q[0] - p[0], dy = q[1] - p[1];
     const t = Math.max(0, Math.min(1, ((x - p[0]) * dx + (y - p[1]) * dy) / (dx * dx + dy * dy || 1)));
@@ -2519,11 +2562,11 @@ for (const k of ['2d', '3d']) {
 // part of the ground segment A-B that camera c sees (longest visible run), or null
 // (range: also within the bird's-eye view range; minLen: shortest useful piece, m)
 function visiblePart(c, A, B, { range = true, minLen = 1.0 } = {}) {
-  const cam = c.cam, N = 200, g = state.settings.groundZ;
+  const cam = c.cam, N = 200, gz = groundOf(cam, state.settings.groundZ).z;
   let best = null, cur = null;
   for (let i = 0; i <= N; i++) {
     const t = i / N;
-    const P = [A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, g];
+    const x = A[0] + (B[0] - A[0]) * t, y = A[1] + (B[1] - A[1]) * t, P = [x, y, gz(x, y)];
     const px = worldToPixel(cam, P);
     const ok = px && inImage(cam, px, -2) && (!range || Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) <= state.settings.maxRange);
     if (ok) { if (!cur) cur = { t0: t }; cur.t1 = t; if (!best || cur.t1 - cur.t0 > best.t1 - best.t0) best = { ...cur }; } else cur = null;
@@ -2573,7 +2616,7 @@ function linesFromGround(A, B) {
       }
       if (!seg) { noPaint.push(c.cam.name); continue; }
     }
-    const a = worldToPixel(c.cam, [seg[0][0], seg[0][1], g]), b = worldToPixel(c.cam, [seg[1][0], seg[1][1], g]);
+    const a = worldToPixel(c.cam, gp(c.cam, seg[0][0], seg[0][1])), b = worldToPixel(c.cam, gp(c.cam, seg[1][0], seg[1][1]));
     if (!a || !b) continue;
     made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)), ...(frameName() ? { frame: frameName() } : {}) });
   }
@@ -2655,7 +2698,10 @@ bindSetting('set-checker', 'checker', (v) => Math.max(0.01, +v));
 bindSetting('set-a', 'camA', (v) => +v);
 bindSetting('set-b', 'camB', (v) => +v);
 bindSetting('set-range', 'maxRange', (v) => Math.max(0.5, +v), () => { refreshMaterial(); rebuildGround(); drawImage(); });
-bindSetting('set-ground', 'groundZ', (v) => +v, () => { refreshMaterial(); rebuildGround(); updateResults(); drawImage(); });
+bindSetting('set-ground', 'groundZ', (v) => +v, () => { rebuildGround(); segCache.clear(); refreshMaterial(); updateResults(); drawImage(); });
+bindSetting('set-ground-mode', 'groundMode', (v) => v, () => {
+  rebuildGround(); segCache.clear(); refreshMaterial(); rebuildFrustums(); updateResults(); drawImage();
+});
 bindSetting('set-up', 'up', (v) => v, () => { makeControls2d(); requestRender(); });
 bindSetting('set-gridstep', 'gridStep', (v) => Math.max(0.05, +v), () => { rebuildGround(); drawImage(); });
 bindSetting('set-grid', 'grid', (v) => v, rebuildGround);
@@ -3386,7 +3432,7 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 // debugging handle
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
-  viewCam, rawToView, setTool, groundKind: () => groundMat.userData.kind,
+  viewCam, rawToView, setTool, groundKind: () => groundMat.userData.kind, groundSeg: (l) => groundSeg(l),
   setNudge: (i, n) => { Object.assign(state.cams[i].cam.nudge, n); applyNudge(state.cams[i].cam); onCameraMoved(); renderCamList(); },
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),

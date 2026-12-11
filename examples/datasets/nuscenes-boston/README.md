@@ -5,6 +5,7 @@ Six cameras, five keyframes (0.5 s apart, ~4 m each) from **nuScenes v1.0-mini**
 - Images downscaled from 1600×900 to 960×540 (the calibration keeps the 1600×900 intrinsics; the app rescales).
 - Extrinsics: `calibrated_sensor` (camera → ego vehicle). Images are already undistorted.
 - Frames: the ego pose at the lidar keyframe; `camera_poses` holds the ego pose at each camera's own timestamp (they differ by up to ~40 ms, ~35 cm at this speed).
+- nuScenes ego poses have no height (z is always 0) although the vehicle pitches by up to 2.6° on this road, so the app projects each frame onto its own tilted ground plane (*Ground in a sequence: auto* picks *each frame's pose* for such odometry).
 - `ground_height`: median of a RANSAC plane fitted to the lidar sweeps (vehicle frame).
 
 Built with `python3 tools/datasets/nuscenes.py <cache> scene-0103 4,5,6,7,8 examples/datasets/nuscenes-boston 960`.

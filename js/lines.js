@@ -1,7 +1,7 @@
 // Ground-line detection: per-camera bird's-eye rasters, edge (light/dark transition)
 // extraction, straight-segment detection, refinement in the original image,
 // cross-camera matching and snapping of rough lines.
-import { projectCam, pixelToGround } from './camera.js';
+import { projectCam, pixelToGround, groundOf } from './camera.js';
 
 // ---------------------------------------------------------------- pixels
 const rgbaCache = new WeakMap();
@@ -45,7 +45,7 @@ export function groundRaster(cam, L, { range = 10, cell = 0.05, groundZ = 0, min
   const R = cam.R, C = cam.C;
   const sx = L.w / cam.width, sy = L.h / cam.height;
   const p = [0, 0, 0];
-  const dz = groundZ - C[2];
+  const gz = groundOf(cam, groundZ).z; // the camera's ground in its frame (see camera.js)
   let prevU = new Float32Array(n).fill(NaN), prevV = new Float32Array(n).fill(NaN);
   let curU = new Float32Array(n), curV = new Float32Array(n);
   const mp2 = minPx * minPx;
@@ -55,6 +55,7 @@ export function groundRaster(cam, L, { range = 10, cell = 0.05, groundZ = 0, min
     for (let i = 0; i < n; i++) {
       const dx = x0 + (i + 0.5) * cell - C[0];
       if (dx * dx + dy * dy > range * range) continue;
+      const dz = gz(dx + C[0], dy + C[1]) - C[2];
       p[0] = R[0] * dx + R[3] * dy + R[6] * dz;
       p[1] = R[1] * dx + R[4] * dy + R[7] * dz;
       p[2] = R[2] * dx + R[5] * dy + R[8] * dz;
@@ -689,8 +690,9 @@ export function snapToEdge(cam, lum, P, A, B, cand, groundZ = 0, { searchM = 0.0
 export function refineInImage(cam, lum, seg, groundZ = 0, { searchM = 0.08, maxSamples = 60 } = {}) {
   const sx = lum.w / cam.width, sy = lum.h / cam.height;
   const R = cam.R, C = cam.C;
+  const gz = groundOf(cam, groundZ).z;
   const toPx = (x, y) => {
-    const dx = x - C[0], dy = y - C[1], dz = groundZ - C[2];
+    const dx = x - C[0], dy = y - C[1], dz = gz(x, y) - C[2];
     const q = projectCam(cam, [R[0] * dx + R[3] * dy + R[6] * dz, R[1] * dx + R[4] * dy + R[7] * dz, R[2] * dx + R[5] * dy + R[8] * dz]);
     return q ? [q[0] * sx - 0.5, q[1] * sy - 0.5] : null;
   };

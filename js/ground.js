@@ -1,6 +1,9 @@
 // GPU ground projection: every fragment of the ground plane is projected into
 // every camera (with its distortion model) and the images are blended.
 import * as THREE from 'three';
+import { groundOf, groundOpts } from './camera.js';
+
+const MAXP = 32; // path points for a sequence's ground surface (more are subsampled)
 
 export const BLEND_MODES = {
   average: 0,
@@ -35,6 +38,10 @@ uniform vec2 uSize[N];
 uniform float uOn[N];
 uniform vec3 uCol[N];
 uniform vec3 uPos[N];
+uniform vec4 uPlane[N];   // the camera's ground: plane n.xyz, d (n·X = d); n = 0: the path surface
+uniform vec3 uPath[${MAXP}];  // ground points along the rig's path (see pathZ in camera.js)
+uniform vec4 uPathPl[${MAXP}]; // and the ground plane there: n.xyz, d
+uniform int uPathN;
 uniform float uMaxRange;
 uniform int uMode;
 uniform int uA;
@@ -83,12 +90,32 @@ vec2 projectPix(vec3 p, vec4 K, float skew, vec4 Da, vec4 Db, float model, float
   return vec2(K.x * xd + skew * yd + K.z, K.y * yd + K.w);
 }
 float lum(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+// height of the path surface at q (pathZ in camera.js): on the nearest path segment, the blend
+// of its ends' ground planes by the position along it
+float plZ(vec4 p, vec2 q) { return (p.w - p.x * q.x - p.y * q.y) / p.z; }
+float pathZ(vec2 q) {
+  if (uPathN < 1) return 0.0;
+  if (uPathN == 1) return plZ(uPathPl[0], q);
+  float best = 1e20, z = 0.0;
+  for (int i = 0; i < ${MAXP - 1}; i++) {
+    if (i >= uPathN - 1) break;
+    vec3 a = uPath[i], b = uPath[i + 1];
+    vec2 ab = b.xy - a.xy;
+    float t = clamp(dot(q - a.xy, ab) / dot(ab, ab), 0.0, 1.0);
+    float d = length(a.xy + ab * t - q);
+    if (d < best - 1e-6) { best = d; z = mix(plZ(uPathPl[i], q), plZ(uPathPl[i + 1], q), t); }
+  }
+  return z;
+}
 `;
   for (let i = 0; i < N; i++) {
     s += /* glsl */ `
-vec4 cam${i}(vec3 w, out float wt) {
+vec4 cam${i}(vec3 w0, float pz, out float wt) {
   wt = 0.0;
   if (uOn[${i}] < 0.5) return vec4(0.0);
+  // the point of this camera's ground under w0 (in a sequence: see groundOf in camera.js)
+  vec4 pl = uPlane[${i}];
+  vec3 w = vec3(w0.xy, pl.z == 0.0 ? pz : (pl.w - pl.x * w0.x - pl.y * w0.y) / pl.z);
   float dist = length(w.xy - uPos[${i}].xy);
   if (dist > uMaxRange) return vec4(0.0);
   vec3 pc = (uW2C[${i}] * vec4(w, 1.0)).xyz;
@@ -123,8 +150,9 @@ void main() {
   vec3 w = vWorld;
   vec4 c[N];
   float wt[N];
+  float pz = uPathN > 0 ? pathZ(w.xy) : 0.0;
 `;
-  for (let i = 0; i < N; i++) s += `  c[${i}] = cam${i}(w, wt[${i}]);\n`;
+  for (let i = 0; i < N; i++) s += `  c[${i}] = cam${i}(w, pz, wt[${i}]);\n`;
   s += /* glsl */ `
   float sw = 0.0; int nValid = 0;
   for (int i = 0; i < N; i++) { sw += wt[i]; if (wt[i] > 0.0) nValid++; }
@@ -202,6 +230,10 @@ export function createGroundMaterial(N, { accum = false } = {}) {
     uOn: { value: new Array(N).fill(0) },
     uCol: { value: Array.from({ length: N }, () => new THREE.Vector3(1, 1, 1)) },
     uPos: { value: Array.from({ length: N }, () => new THREE.Vector3()) },
+    uPlane: { value: Array.from({ length: N }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uPath: { value: Array.from({ length: MAXP }, () => new THREE.Vector3()) },
+    uPathPl: { value: Array.from({ length: MAXP }, () => new THREE.Vector4(0, 0, 1, 0)) },
+    uPathN: { value: 0 },
     uMaxRange: { value: 20 },
     uMode: { value: 0 },
     uA: { value: 0 },
@@ -276,8 +308,18 @@ export function updateGroundMaterial(mat, cams, settings) {
     u.uOn.value[i] = visible && texture ? 1 : 0;
     u.uCol.value[i].copy(hexToVec(color));
     u.uPos.value[i].set(C[0], C[1], C[2]);
+    const gr = groundOf(cam, settings.groundZ ?? 0);
+    if (gr.mode === 1) u.uPlane.value[i].set(0, 0, 0, 0); else u.uPlane.value[i].set(...gr.plane);
     u[`uTex${i}`].value = texture || placeholder;
   });
+  // the path surface (subsampled to MAXP points, ends kept)
+  const P = groundOpts.mode === 'path' ? groundOpts.path : null;
+  u.uPathN.value = P ? Math.min(P.length, MAXP) : 0;
+  if (P) for (let k = 0; k < u.uPathN.value; k++) {
+    const q = P[P.length <= MAXP ? k : Math.round((k * (P.length - 1)) / (MAXP - 1))];
+    u.uPath.value[k].set(q[0], q[1], q[2]);
+    u.uPathPl.value[k].set(q[3], q[4], q[5], q[6]);
+  }
   u.uMaxRange.value = settings.maxRange;
   u.uMode.value = BLEND_MODES[settings.blend] ?? 0;
   u.uA.value = settings.camA;

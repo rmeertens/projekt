@@ -1,21 +1,18 @@
 // Auto-calibration: adjust the nudges of unlocked cameras so that lines with the
 // same label project onto the same ground line. Levenberg-Marquardt with a Huber
 // loss and a weak prior that keeps weakly constrained parameters near their start.
-import { nudgedPose, unprojectCam, poseInFrame } from './camera.js';
+import { nudgedPose, unprojectCam, poseInFrame, groundFor, rayToGround } from './camera.js';
 
 export const PARAMS = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
 const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2 }; // prior scale (deg / m)
 const STEP = { yaw: 1e-3, pitch: 1e-3, roll: 1e-3, x: 1e-4, y: 1e-4, z: 1e-4 };
 const PRIOR_W = 0.01; // a parameter one sigma away costs as much as 1 cm of misalignment
 
-function groundPoint(ray, R, C, g) {
-  const dx = R[0] * ray[0] + R[1] * ray[1] + R[2] * ray[2];
-  const dy = R[3] * ray[0] + R[4] * ray[1] + R[5] * ray[2];
-  const dz = R[6] * ray[0] + R[7] * ray[1] + R[8] * ray[2];
-  if (Math.abs(dz) < 1e-9) return null;
-  const s = (g - C[2]) / dz;
-  if (s <= 0) return null;
-  return [C[0] + dx * s, C[1] + dy * s];
+// ray (camera frame) -> the ground z(x, y) of its frame (see groundFor in camera.js), as (x, y)
+function groundPoint(ray, R, C, z) {
+  const d = [R[0] * ray[0] + R[1] * ray[1] + R[2] * ray[2], R[3] * ray[0] + R[4] * ray[1] + R[5] * ray[2], R[6] * ray[0] + R[7] * ray[1] + R[8] * ray[2]];
+  const P = rayToGround(C, d, z);
+  return P && [P[0], P[1]];
 }
 
 // signed distance of p to the infinite line through a, b
@@ -66,7 +63,7 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     const F = frameOf(l);
     if (i == null || F === undefined) continue;
     const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = unprojectCam(cams[i].cam, l.b[0], l.b[1]);
-    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F });
+    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F, gz: groundFor(F, groundZ).z }); // the frame's ground (see camera.js)
   }
   const byLabel = new Map();
   for (const o of obs) { if (!byLabel.has(o.label)) byLabel.set(o.label, []); byLabel.get(o.label).push(o); }
@@ -119,8 +116,8 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     const r = [];
     for (const [A, B] of pairs) {
       const pa = get(A), pb = get(B);
-      const a0 = groundPoint(A.ra, pa.R, pa.C, groundZ), a1 = groundPoint(A.rb, pa.R, pa.C, groundZ);
-      const b0 = groundPoint(B.ra, pb.R, pb.C, groundZ), b1 = groundPoint(B.rb, pb.R, pb.C, groundZ);
+      const a0 = groundPoint(A.ra, pa.R, pa.C, A.gz), a1 = groundPoint(A.rb, pa.R, pa.C, A.gz);
+      const b0 = groundPoint(B.ra, pb.R, pb.C, B.gz), b1 = groundPoint(B.rb, pb.R, pb.C, B.gz);
       if (!a0 || !a1 || !b0 || !b1) { r.push(1, 1, 1, 1); continue; } // pushed far off: strongly penalised
       r.push(sdist(b0, a0, a1), sdist(b1, a0, a1), sdist(a0, b0, b1), sdist(a1, b0, b1));
     }
