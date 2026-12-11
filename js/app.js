@@ -4,7 +4,7 @@ import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
 } from './camera.js';
-import { imageRGBA, luminance, groundRaster, edgePoints, detectSegments, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
+import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial } from './ground.js';
@@ -49,6 +49,11 @@ const state = {
 // line detection parameters. min/max bound typed values; the slider spans smin..smax
 // (log: logarithmic slider, for values that matter by their ratio)
 const DET_FIELDS = [
+  { key: 'method', label: 'Method', def: 'hough', options: [
+    ['hough', 'Hough transform (oriented)'], ['lsd', 'Region growing (LSD-style)'], ['chains', 'Edge chains (EDLines-style)'], ['ransac', 'RANSAC'],
+  ], help: 'How straight edges are found among the edge points of each camera\'s bird\'s-eye raster. Hough: every point votes for the lines through it; finds long, faint and dashed lines, can merge clutter into a line. Region growing: neighbouring pixels with the same gradient direction form a rectangle that must be densely filled; few false lines from texture. Edge chains: edge points are linked along each edge and split into straight pieces; follows edges exactly, fast. RANSAC: lines through random pairs of nearby edge points, best supported first; robust to clutter. All are followed by the same refinement in the image and matching.' },
+  { key: 'stripes', label: 'Paint stripes only', def: false, help: 'Keep an edge only if an opposite edge runs parallel to it on its light side (the two sides of a painted line, a dash or a crosswalk bar). Drops shadow edges, kerbs, car outlines and patches of different asphalt.' },
+  { key: 'stripeMax', label: 'Max. stripe width (m)', def: 0.6, step: 0.05, min: 0.08, max: 3, smin: 0.1, smax: 1.5, help: 'With Paint stripes only: the widest painted stripe (distance between its two edges) to accept.' },
   { key: 'cell', label: 'Ground cell (m)', def: 0.05, step: 0.005, min: 0.02, max: 0.25, smin: 0.02, smax: 0.2, log: true, help: 'Edges are searched in a bird\'s-eye raster of each camera with cells of this size. Smaller: finer but slower and noisier.' },
   { key: 'range', label: 'Search range (m)', def: 14, step: 1, min: 2, max: 80, smin: 2, smax: 40, help: 'Only ground within this distance of each camera is searched (also limited by Max range).' },
   { key: 'minPx', label: 'Min. image pixels per cell', def: 0.5, step: 0.05, min: 0.05, max: 20, smin: 0.05, smax: 10, log: true, help: 'Ground cells covered by fewer image pixels than this (far away, too blurry) are skipped.' },
@@ -1366,7 +1371,7 @@ function drawImageInner() {
     ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
     tag(ctx, txt, Math.max(ix0, 0) + 10 + ctx.measureText(txt).width / 2, Math.max(iy0, 0) + 16, '#ffe14d', '#000b');
     const dc = $('det-count');
-    if (dc) dc.textContent = `${c.cam.name}: ${segs.length} edge lines`;
+    if (dc) dc.textContent = `${c.cam.name}: ${segs.length} edge lines${state.detMs != null ? ` · ${Math.round(state.detMs)} ms` : ''}`;
   }
 
   // own lines
@@ -2101,7 +2106,7 @@ function detection(c, k = state.frame) {
   return P;
 }
 // straight edge segments found in one camera (cached with its edge points)
-const segOpts = () => { const d = state.settings.det; return { minLen: d.minLen, maxGap: d.maxGap, maxRms: d.maxRms, maxLines: d.maxLines }; };
+const segOpts = () => { const d = state.settings.det; return { method: d.method, stripes: d.stripes, stripeMax: d.stripeMax, minLen: d.minLen, maxGap: d.maxGap, maxRms: d.maxRms, maxLines: d.maxLines }; };
 const segCache = new Map();
 function detectedSegments(c, k = state.frame) {
   const P = detection(c, k);
@@ -2109,7 +2114,9 @@ function detectedSegments(c, k = state.frame) {
   const slot = `${c.cam.name}@${k}`;
   const key = JSON.stringify(segOpts()), hit = segCache.get(slot);
   if (hit && hit.P === P && hit.key === key) return hit.segs;
-  const segs = detectSegments(P, segOpts());
+  const t0 = performance.now();
+  const segs = detectLines(P, segOpts());
+  state.detMs = performance.now() - t0;
   segCache.set(slot, { P, key, segs });
   return segs;
 }
@@ -2218,6 +2225,10 @@ function runAutoCalibrate() {
 
 // Propose lines and calibrate, a few rounds with a tighter match tolerance each time:
 // once the cameras are closer, wrong matches drop out and new correct ones come in.
+// Auto-align is for fine corrections (its first round pairs lines at most matchTol apart); a
+// camera that would turn or shift by more than this got there through wrong pairs (often too
+// few or only parallel lines): it is put back and held still for the remaining rounds.
+const ALIGN_MAX_DEG = 5, ALIGN_MAX_M = 0.5;
 async function autoAlign() {
   if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
   if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
@@ -2225,14 +2236,30 @@ async function autoAlign() {
   const t0 = performance.now();
   const tol0 = state.settings.matchTol;
   const tols = [tol0, tol0 / 2, Math.max(0.08, tol0 / 4)];
-  let res, first, r;
-  for (let i = 0; i < tols.length; i++) {
-    autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
-    r = proposeLines(tols[i]);
-    if (r.groups === 0) break;
-    res = calibrateOnce();
-    if (!res.ok) break;
-    first ||= res;
+  const held = new Set();
+  let res, r, rounds = 0;
+  try {
+    for (let i = 0; i < tols.length; i++) {
+      autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
+      r = proposeLines(tols[i]);
+      if (r.groups === 0) break;
+      if (!state.cams.some((c) => !c.locked && c.visible)) break;
+      const ri = calibrateOnce();
+      if (!ri.ok) { if (!res) res = ri; break; }
+      res = ri; rounds = i + 1;
+      // implausible jumps: back to the start, held still from now on
+      let jumped = false;
+      state.cams.forEach((c, k) => {
+        if (c.locked) return;
+        const n = c.cam.nudge, s0 = snapshot[k];
+        const rot = Math.max(...['yaw', 'pitch', 'roll'].map((q) => Math.abs(n[q] - s0[q])));
+        const sh = Math.max(...['x', 'y', 'z'].map((q) => Math.abs(n[q] - s0[q])));
+        if (rot > ALIGN_MAX_DEG || sh > ALIGN_MAX_M) { c.cam.nudge = { ...s0 }; applyNudge(c.cam); c.locked = true; held.add(k); jumped = true; }
+      });
+      if (jumped) onCameraMoved();
+    }
+  } finally {
+    for (const k of held) state.cams[k].locked = false;
   }
   onLinesChanged(true);
   if (!res || !res.ok) {
@@ -2243,8 +2270,9 @@ async function autoAlign() {
   calUndo = snapshot;
   renderCamList();
   $('btn-undo-cal').hidden = false;
-  autoMsg(`Auto-aligned in ${tols.length} rounds (pairing distance ${tols.map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
-    + `${r.groups} auto line groups remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} line pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
+  const heldNote = held.size ? `<br><b>Not moved:</b> ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')}: the lines found would have turned ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Check ${held.size === 1 ? 'its' : 'their'} lines (or mark a few by hand) and use Auto-calibrate.` : '';
+  autoMsg(`Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
+    + `${r.groups} auto line groups remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} line pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}`, 'ok');
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
@@ -2526,6 +2554,14 @@ const sigRound = (v) => +v.toPrecision(2);
 function sliderField(f, get, set) {
   const lab = document.createElement('label');
   lab.title = f.help;
+  if (f.options) {
+    lab.className = 'sfield sel';
+    lab.innerHTML = `<span>${esc(f.label)}</span><select id="det-${f.key}">${f.options.map(([v, t]) => `<option value="${v}">${esc(t)}</option>`).join('')}</select>`;
+    const sel = lab.querySelector('select');
+    sel.value = get();
+    sel.addEventListener('change', () => set(sel.value));
+    return lab;
+  }
   if (typeof get() === 'boolean') {
     lab.className = 'chk';
     lab.innerHTML = `<span><input type="checkbox"> ${esc(f.label)}</span>`;
@@ -3063,7 +3099,7 @@ async function loadDemo({ sequence = false } = {}) {
   $('busy').textContent = 'Rendering demo images…'; $('busy').hidden = false;
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
-  const demo = buildDemo({ sequence });
+  const demo = await buildDemo({ sequence });
   state.frame = 0; state.cmpFrame = -1;
   state.images.clear();
   state.assign = {};
@@ -3086,7 +3122,7 @@ $('btn-demo-seq').addEventListener('click', (e) => { e.preventDefault(); openDem
 // (examples/datasets/<dir>: calibration.json with frames + images; built by tools/datasets/)
 const DEMOS = [
   { id: 'synthetic', group: 'Synthetic', title: 'Surround view', sub: '5 cameras, the left one 1.5° / 1° off', synth: {} },
-  { id: 'seq', group: 'Synthetic', title: 'Sequence', sub: 'the same car driving: 3 frames with odometry', synth: { sequence: true } },
+  { id: 'seq', group: 'Synthetic', title: 'Sequence', sub: 'the same car driving: 6 frames with odometry', synth: { sequence: true } },
   { id: 'nuscenes', group: 'Open datasets', title: 'nuScenes · Boston', sub: '6 cameras, 5 frames · crosswalk, centre line', dir: 'nuscenes-boston',
     settings: { maxRange: 20 }, source: 'nuScenes v1.0-mini (Motional), scene-0103', url: 'https://www.nuscenes.org', license: 'CC BY-NC-SA 4.0' },
   { id: 'argoverse2', group: 'Open datasets', title: 'Argoverse 2 · crosswalk', sub: '7 ring cameras, 4 frames · drives over a crosswalk', dir: 'argoverse2-crosswalk',
@@ -3198,6 +3234,8 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
   viewCam, rawToView, setTool,
+  setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
+  detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
   // test helpers
   groundToScreen2d: (pts) => {
     const r = paneRects()['2d'], vr = viewport.getBoundingClientRect();

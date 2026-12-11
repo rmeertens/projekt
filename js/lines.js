@@ -78,10 +78,10 @@ export function groundRaster(cam, L, { range = 10, cell = 0.05, groundZ = 0, min
 // border of a crosswalk block, a checkerboard square). Sobel gradient on the raster,
 // non-maximum suppression across the edge with sub-cell position. Each point keeps its
 // normal (nx, ny), pointing from dark to light, so the two sides of a line stay apart.
-export function edgePoints(r, { minThr = 0.02, k = 6 } = {}) {
-  const { n, val, cell, x0, y0 } = r;
+// Sobel gradient of a raster (gx NaN where a neighbour is outside the usable area)
+export function sobel(r, sample = null) {
+  const { n, val } = r;
   const gx = new Float32Array(n * n).fill(NaN), gy = new Float32Array(n * n), mag = new Float32Array(n * n);
-  const sample = [];
   for (let j = 1; j < n - 1; j++) {
     for (let i = 1; i < n - 1; i++) {
       const o = j * n + i;
@@ -89,16 +89,23 @@ export function edgePoints(r, { minThr = 0.02, k = 6 } = {}) {
       const sx = (c + 2 * f + q - a - 2 * d - g) / 8, sy = (g + 2 * h + q - a - 2 * b - c) / 8;
       if (sx !== sx || sy !== sy) continue; // a neighbour is outside the usable area
       gx[o] = sx; gy[o] = sy; mag[o] = Math.hypot(sx, sy);
-      if (((i + j) & 3) === 0) sample.push(mag[o]);
+      if (sample && ((i + j) & 3) === 0) sample.push(mag[o]);
     }
   }
-  const empty = { xs: new Float32Array(0), ys: new Float32Array(0), ws: new Float32Array(0), nx: new Float32Array(0), ny: new Float32Array(0), thr: 0, cell, raster: r };
+  return { gx, gy, mag };
+}
+
+export function edgePoints(r, { minThr = 0.02, k = 6 } = {}) {
+  const { n, cell, x0, y0 } = r;
+  const sample = [];
+  const { gx, gy, mag } = sobel(r, sample);
+  const empty = { xs: new Float32Array(0), ys: new Float32Array(0), ws: new Float32Array(0), nx: new Float32Array(0), ny: new Float32Array(0), ci: new Int32Array(0), thr: 0, cell, raster: r };
   if (!sample.length) return empty;
   sample.sort((p, q) => p - q);
   const med = sample[sample.length >> 1];
   const dev = sample.map((v) => Math.abs(v - med)).sort((p, q) => p - q);
   const thr = Math.max(minThr, med + k * 1.4826 * dev[dev.length >> 1]);
-  const xs = [], ys = [], ws = [], nxs = [], nys = [];
+  const xs = [], ys = [], ws = [], nxs = [], nys = [], cis = [];
   const M = (i, j) => (i < 0 || j < 0 || i >= n || j >= n || gx[j * n + i] !== gx[j * n + i] ? 0 : mag[j * n + i]);
   for (let j = 1; j < n - 1; j++) {
     for (let i = 1; i < n - 1; i++) {
@@ -114,10 +121,11 @@ export function edgePoints(r, { minThr = 0.02, k = 6 } = {}) {
       // sub-cell position of the gradient maximum
       xs.push(x0 + (i + 0.5 + off * si) * cell);
       ys.push(y0 + (j + 0.5 + off * sj) * cell);
-      ws.push(m0); nxs.push(ux); nys.push(uy);
+      ws.push(m0); nxs.push(ux); nys.push(uy); cis.push(o);
     }
   }
-  return { xs: Float32Array.from(xs), ys: Float32Array.from(ys), ws: Float32Array.from(ws), nx: Float32Array.from(nxs), ny: Float32Array.from(nys), thr, cell, raster: r };
+  // (ci: raster cell of each point, for the chaining and RANSAC detectors)
+  return { xs: Float32Array.from(xs), ys: Float32Array.from(ys), ws: Float32Array.from(ws), nx: Float32Array.from(nxs), ny: Float32Array.from(nys), ci: Int32Array.from(cis), thr, cell, raster: r };
 }
 
 // ---------------------------------------------------------------- line fitting
@@ -231,6 +239,341 @@ export function detectSegments(P, { minLen = 1.0, maxGap = 0.3, maxLines = 80, m
     }
   }
   return segs;
+}
+
+// ---------------------------------------------------------------- other detectors
+// All detectors take the edge points P and return segments {a, b, len, rms, count, n}
+// (n: dark -> light normal), so refinement, matching and snapping work the same.
+//   hough   sequential oriented Hough transform (detectSegments above): global votes, good
+//           at long faint lines, can bridge gaps directly
+//   lsd     region growing on the gradient field (as in LSD, the Line Segment Detector):
+//           connected pixels with the same gradient direction form a rectangle, accepted if
+//           it is densely filled; local, few false lines from texture
+//   chains  edge linking + incremental line fitting (as in EDLines): edge points are
+//           chained to their neighbours and the chains split into straight pieces; fast,
+//           follows each edge exactly
+//   ransac  random sample consensus: lines through pairs of nearby edge points with the
+//           same normal, best supported first; robust to clutter
+// The local detectors find pieces; collinear pieces with the same polarity are then merged
+// across gaps up to maxGap.
+export const DETECTORS = ['hough', 'lsd', 'chains', 'ransac'];
+export function detectLines(P, opts = {}) {
+  const m = opts.method || 'hough';
+  const segs = m === 'lsd' ? detectSegmentsLSD(P, opts) : m === 'chains' ? detectSegmentsChains(P, opts)
+    : m === 'ransac' ? detectSegmentsRansac(P, opts) : detectSegments(P, opts);
+  return opts.stripes ? paintStripes(segs, { maxW: opts.stripeMax }) : segs;
+}
+
+// A straight segment from a rough line L0 and the active edge points near it (same polarity),
+// within [tmin, tmax] along L0: the longest run with gaps <= maxGap, fitted, then refitted on
+// everything along it. Returns {L, ta, tb, support} or null.
+function segmentAlong(P, L0, active, { maxGap, band, tmin = -Infinity, tmax = Infinity, maxAng = 25 }) {
+  const near = select(P, L0, band, tmin, tmax, active, maxAng);
+  if (near.length < 3) return null;
+  const ts = near.map((i) => [(P.xs[i] - L0.cx) * L0.dx + (P.ys[i] - L0.cy) * L0.dy, i]).sort((p, q) => p[0] - q[0]);
+  let bestRun = null, start = 0;
+  for (let j = 1; j <= ts.length; j++) {
+    if (j === ts.length || ts[j][0] - ts[j - 1][0] > maxGap) {
+      if (!bestRun || ts[j - 1][0] - ts[start][0] > bestRun[1] - bestRun[0]) bestRun = [ts[start][0], ts[j - 1][0], start, j];
+      start = j;
+    }
+  }
+  const runIdx = ts.slice(bestRun[2], bestRun[3]).map((x) => x[1]);
+  if (runIdx.length < 3) return null;
+  let L = fitLine(P, runIdx);
+  if (!L) return null;
+  let [ta, tb] = extent(P, L, runIdx);
+  let support = select(P, L, band, Math.max(ta - maxGap, tmin === -Infinity ? -Infinity : ta - band), Math.min(tb + maxGap, tmax === Infinity ? Infinity : tb + band), active, maxAng);
+  if (support.length >= 3) { L = fitLine(P, support) || L; [ta, tb] = extent(P, L, support); } else support = runIdx;
+  return { L, ta, tb, support };
+}
+const toSeg = ({ L, ta, tb, support }) => ({ a: [L.cx + ta * L.dx, L.cy + ta * L.dy], b: [L.cx + tb * L.dx, L.cy + tb * L.dy], len: tb - ta, rms: L.rms, count: support.length, n: [-L.dy, L.dx], idx: support });
+
+// Merge collinear pieces (same polarity, within angTol degrees, the same line within
+// `band`, apart by at most maxGap) by refitting their points together.
+function mergeCollinear(P, segs, { maxGap, maxRms, band, angTol = 3 }) {
+  const cosT = Math.cos((angTol * Math.PI) / 180);
+  let list = segs.slice().sort((p, q) => q.len - p.len);
+  for (let changed = true; changed;) {
+    changed = false;
+    outer: for (let i = 0; i < list.length; i++) {
+      const s = list[i], ux = (s.b[0] - s.a[0]) / s.len, uy = (s.b[1] - s.a[1]) / s.len;
+      for (let j = i + 1; j < list.length; j++) {
+        const o = list[j];
+        if (s.n[0] * o.n[0] + s.n[1] * o.n[1] < cosT) continue;
+        const perp = (q) => Math.abs(-(q[0] - s.a[0]) * uy + (q[1] - s.a[1]) * ux);
+        if (perp(o.a) > band || perp(o.b) > band) continue;
+        const t = (q) => (q[0] - s.a[0]) * ux + (q[1] - s.a[1]) * uy;
+        const t0 = Math.min(t(o.a), t(o.b)), t1 = Math.max(t(o.a), t(o.b));
+        if (Math.max(t0 - s.len, -t1) > maxGap) continue;
+        const idx = [...new Set([...s.idx, ...o.idx])];
+        const L = fitLine(P, idx);
+        if (!L || L.rms > maxRms) continue;
+        const [ta, tb] = extent(P, L, idx);
+        list[i] = toSeg({ L, ta, tb, support: idx });
+        list.splice(j, 1);
+        changed = true;
+        break outer;
+      }
+    }
+  }
+  return list;
+}
+
+// common end: merge, keep long and straight enough, strongest first
+function finish(P, pieces, { minLen, maxGap, maxRms, maxLines }) {
+  const cell = P.cell || 0.05;
+  const merged = mergeCollinear(P, pieces, { maxGap, maxRms, band: Math.max(1.5 * cell, 2 * maxRms) });
+  // final fit like the Hough detector's: every same-polarity edge point along the merged line
+  const refit = merged.map((s) => {
+    const L0 = { cx: s.a[0], cy: s.a[1], dx: (s.b[0] - s.a[0]) / s.len, dy: (s.b[1] - s.a[1]) / s.len };
+    const f = segmentAlong(P, L0, null, { maxGap, band: 1.5 * cell, tmin: -maxGap, tmax: s.len + maxGap });
+    return f && f.tb - f.ta >= 0.8 * s.len ? toSeg(f) : s;
+  });
+  return refit.filter((s) => s.len >= minLen && s.rms <= maxRms)
+    .sort((p, q) => q.count - p.count)
+    .slice(0, maxLines)
+    .map(({ idx, ...s }) => s);
+}
+
+const DEF = { minLen: 1.0, maxGap: 0.3, maxLines: 80, maxRms: 0.04 };
+
+// LSD-style: grow regions of gradient pixels whose direction (full circle, so the two edges
+// of a stripe stay apart) is within `tau` degrees of the region's, then accept regions that
+// fill at least `density` of their bounding rectangle.
+export function detectSegmentsLSD(P, opts = {}) {
+  const o = { ...DEF, ...opts }, cell = P.cell || 0.05, r = P.raster;
+  if (!r || !P.xs.length) return [];
+  const G = sobel(r); // (recomputed rather than kept: 3 full rasters per camera and frame)
+  const n = r.n, { gx, gy, mag } = G, thr = 0.6 * P.thr;
+  const tau = ((opts.tau ?? 22.5) * Math.PI) / 180, minDensity = opts.density ?? 0.7;
+  const cand = [];
+  for (let k = 0; k < n * n; k++) if (mag[k] > thr && gx[k] === gx[k]) cand.push(k);
+  cand.sort((p, q) => mag[q] - mag[p]);
+  const used = new Uint8Array(n * n);
+  const minPts = Math.max(6, Math.round((0.4 * Math.min(o.minLen, 1)) / cell));
+  const pieces = [];
+  const cx0 = (k) => r.x0 + ((k % n) + 0.5) * cell, cy0 = (k) => r.y0 + (((k / n) | 0) + 0.5) * cell;
+  for (const seed of cand) {
+    if (used[seed]) continue;
+    let th = Math.atan2(gy[seed], gx[seed]), sc = Math.cos(th), ss = Math.sin(th);
+    const reg = [seed], stack = [seed];
+    used[seed] = 1;
+    while (stack.length) {
+      const k = stack.pop(), i = k % n, j = (k / n) | 0;
+      for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+        const ii = i + di, jj = j + dj;
+        if ((!di && !dj) || ii < 0 || jj < 0 || ii >= n || jj >= n) continue;
+        const q = jj * n + ii;
+        if (used[q] || !(mag[q] > thr)) continue;
+        const a = Math.atan2(gy[q], gx[q]);
+        let d = Math.abs(a - th); if (d > Math.PI) d = 2 * Math.PI - d;
+        if (d > tau) continue;
+        used[q] = 1; reg.push(q); stack.push(q);
+        sc += Math.cos(a); ss += Math.sin(a); th = Math.atan2(ss, sc);
+      }
+    }
+    if (reg.length < minPts) continue;
+    // rectangle: weighted PCA of the region's cells; direction with (-dy, dx) along the gradient
+    let sw = 0, mx = 0, my = 0;
+    for (const k of reg) { const w = mag[k]; sw += w; mx += w * cx0(k); my += w * cy0(k); }
+    mx /= sw; my /= sw;
+    let sxx = 0, syy = 0, sxy = 0;
+    for (const k of reg) { const w = mag[k], dx = cx0(k) - mx, dy = cy0(k) - my; sxx += w * dx * dx; syy += w * dy * dy; sxy += w * dx * dy; }
+    const ang = 0.5 * Math.atan2(2 * sxy, sxx - syy);
+    let dx = Math.cos(ang), dy = Math.sin(ang);
+    if (-dy * sc + dx * ss < 0) { dx = -dx; dy = -dy; }
+    let t0 = Infinity, t1 = -Infinity, w0 = Infinity, w1 = -Infinity;
+    for (const k of reg) {
+      const rx = cx0(k) - mx, ry = cy0(k) - my, t = rx * dx + ry * dy, w = -rx * dy + ry * dx;
+      t0 = Math.min(t0, t); t1 = Math.max(t1, t); w0 = Math.min(w0, w); w1 = Math.max(w1, w);
+    }
+    const len = t1 - t0 + cell, wid = w1 - w0 + cell;
+    if (len < 0.3) continue;
+    // too sparse for one straight edge (a curve, a corner, texture): keep only its core
+    let density = reg.length / ((len * wid) / (cell * cell));
+    let band = Math.max(1.5 * cell, wid / 2 + 0.5 * cell);
+    if (density < minDensity) {
+      let inCore = 0;
+      for (const k of reg) if (Math.abs(-(cx0(k) - mx) * dy + (cy0(k) - my) * dx) <= 1.5 * cell) inCore++;
+      density = inCore / ((len * 3 * cell) / (cell * cell));
+      band = 1.5 * cell;
+      if (density < minDensity) continue;
+    }
+    // the exact edge: the sub-cell edge points inside the rectangle
+    const L0 = { cx: mx, cy: my, dx, dy };
+    const fit = segmentAlong(P, L0, null, { maxGap: 2 * cell, band, tmin: t0 - cell, tmax: t1 + cell });
+    if (fit && fit.tb - fit.ta >= 0.3 && fit.L.rms <= o.maxRms) pieces.push(toSeg(fit));
+  }
+  return finish(P, pieces, o);
+}
+
+// EDLines-style: link each edge point to the next one along its edge (same polarity, the step
+// roughly along the edge direction, at most 2 cells away), then walk each chain fitting a line
+// incrementally and cut it where a point leaves the line.
+export function detectSegmentsChains(P, opts = {}) {
+  const o = { ...DEF, ...opts }, cell = P.cell || 0.05, np = P.xs.length;
+  if (np < 10 || !P.ci) return [];
+  const n = P.raster.n;
+  const grid = new Int32Array(n * n).fill(-1);
+  for (let i = 0; i < np; i++) grid[P.ci[i]] = i;
+  const order = Array.from({ length: np }, (_, i) => i).sort((p, q) => P.ws[q] - P.ws[p]);
+  const visited = new Uint8Array(np);
+  const cosN = Math.cos((30 * Math.PI) / 180);
+  const next = (cur, tx, ty) => {
+    const ci = P.ci[cur], i0 = ci % n, j0 = (ci / n) | 0;
+    let best = -1, bestS = -Infinity;
+    for (const R of [1, 2]) {
+      for (let dj = -R; dj <= R; dj++) for (let di = -R; di <= R; di++) {
+        if (Math.max(Math.abs(di), Math.abs(dj)) !== R) continue;
+        const ii = i0 + di, jj = j0 + dj;
+        if (ii < 0 || jj < 0 || ii >= n || jj >= n) continue;
+        const q = grid[jj * n + ii];
+        if (q < 0 || visited[q]) continue;
+        if (P.nx[cur] * P.nx[q] + P.ny[cur] * P.ny[q] < cosN) continue;
+        const sx = P.xs[q] - P.xs[cur], sy = P.ys[q] - P.ys[cur], d = Math.hypot(sx, sy);
+        const c = (sx * tx + sy * ty) / (d || 1);
+        if (c < 0.5) continue;
+        const score = c - 0.1 * d / cell;
+        if (score > bestS) { bestS = score; best = q; }
+      }
+      if (best >= 0) return best;
+    }
+    return -1;
+  };
+  const minPts = Math.max(4, Math.round(0.3 / cell));
+  const tol = Math.max(0.5 * cell, 1.5 * o.maxRms);
+  const pieces = [];
+  for (const seed of order) {
+    if (visited[seed]) continue;
+    visited[seed] = 1;
+    const chain = [seed];
+    for (const sgn of [1, -1]) {
+      let cur = seed, tx = sgn * P.ny[seed], ty = -sgn * P.nx[seed];
+      for (;;) {
+        const q = next(cur, tx, ty);
+        if (q < 0) break;
+        visited[q] = 1;
+        if (sgn > 0) chain.push(q); else chain.unshift(q);
+        // follow the edge: tangent of the new point, oriented like the walk
+        let qx = P.ny[q], qy = -P.nx[q];
+        if (qx * tx + qy * ty < 0) { qx = -qx; qy = -qy; }
+        tx = 0.6 * tx + 0.4 * qx; ty = 0.6 * ty + 0.4 * qy;
+        const l = Math.hypot(tx, ty); tx /= l; ty /= l;
+        cur = q;
+      }
+    }
+    if (chain.length < minPts) continue;
+    // split the chain into straight pieces (incremental weighted least squares)
+    let i = 0;
+    while (i + minPts <= chain.length) {
+      let sw = 0, sx = 0, sy = 0, sxx = 0, syy = 0, sxy = 0;
+      const add = (k) => { const w = P.ws[k], x = P.xs[k], y = P.ys[k]; sw += w; sx += w * x; sy += w * y; sxx += w * x * x; syy += w * y * y; sxy += w * x * y; };
+      const line = () => {
+        const mx = sx / sw, my = sy / sw, cxx = sxx / sw - mx * mx, cyy = syy / sw - my * my, cxy = sxy / sw - mx * my;
+        const a = 0.5 * Math.atan2(2 * cxy, cxx - cyy), tr = (cxx + cyy) / 2, det = Math.sqrt(((cxx - cyy) / 2) ** 2 + cxy * cxy);
+        return { mx, my, dx: Math.cos(a), dy: Math.sin(a), rms: Math.sqrt(Math.max(0, tr - det)) };
+      };
+      for (let k = i; k < i + minPts; k++) add(chain[k]);
+      let L = line();
+      if (L.rms > o.maxRms) { i++; continue; }
+      let k = i + minPts;
+      for (; k < chain.length; k++) {
+        const q = chain[k];
+        if (Math.abs(-(P.xs[q] - L.mx) * L.dy + (P.ys[q] - L.my) * L.dx) > tol) break;
+        add(q); L = line();
+      }
+      const idx = chain.slice(i, k);
+      const F = fitLine(P, idx);
+      if (F) { const [ta, tb] = extent(P, F, idx); if (tb - ta >= 0.2) pieces.push(toSeg({ L: F, ta, tb, support: idx })); }
+      i = k;
+    }
+  }
+  return finish(P, pieces, o);
+}
+
+// RANSAC: hypotheses through two nearby edge points with the same normal; the best supported
+// one (weights of the same-polarity points within 1.5 cells) becomes a segment, its points are
+// removed, repeat. Seeded, so the result is the same every time.
+export function detectSegmentsRansac(P, opts = {}) {
+  const o = { ...DEF, ...opts }, cell = P.cell || 0.05, np = P.xs.length;
+  if (np < 10 || !P.ci) return [];
+  const n = P.raster.n;
+  let seed = 12345;
+  const rand = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+  const grid = new Int32Array(n * n).fill(-1);
+  for (let i = 0; i < np; i++) grid[P.ci[i]] = i;
+  const NB = 36, binOf = new Int32Array(np), bins = Array.from({ length: NB }, () => []);
+  for (let i = 0; i < np; i++) { const b = Math.floor(((Math.atan2(P.ny[i], P.nx[i]) + Math.PI) / (2 * Math.PI)) * NB) % NB; binOf[i] = b; bins[b].push(i); }
+  const active = new Uint8Array(np).fill(1);
+  let nActive = np;
+  const band = 1.5 * cell, cosA = Math.cos((15 * Math.PI) / 180);
+  const minVotes = Math.max(8, Math.round((0.7 * o.minLen) / cell));
+  const R = Math.max(4, Math.round(1.5 / cell));
+  const segs = [];
+  const H = 250;
+  const erase = (idx) => { for (const i of idx) if (active[i]) { active[i] = 0; nActive--; } };
+  for (let iter = 0; iter < 4 * o.maxLines && segs.length < o.maxLines && nActive >= minVotes; iter++) {
+    const act = [];
+    for (let i = 0; i < np; i++) if (active[i]) act.push(i);
+    let best = null;
+    for (let h = 0; h < H; h++) {
+      const i = act[Math.floor(rand() * act.length)];
+      const ci = P.ci[i], i0 = ci % n, j0 = (ci / n) | 0;
+      let j = -1;
+      for (let tries = 0; tries < 16 && j < 0; tries++) {
+        const ii = i0 + Math.round((rand() * 2 - 1) * R), jj = j0 + Math.round((rand() * 2 - 1) * R);
+        if (ii < 0 || jj < 0 || ii >= n || jj >= n) continue;
+        const q = grid[jj * n + ii];
+        if (q < 0 || q === i || !active[q] || P.nx[i] * P.nx[q] + P.ny[i] * P.ny[q] < 0.95) continue;
+        if (Math.hypot(P.xs[q] - P.xs[i], P.ys[q] - P.ys[i]) < 0.3) continue;
+        j = q;
+      }
+      if (j < 0) continue;
+      let dx = P.xs[j] - P.xs[i], dy = P.ys[j] - P.ys[i];
+      const l = Math.hypot(dx, dy); dx /= l; dy /= l;
+      let c = -dy * P.nx[i] + dx * P.ny[i];
+      if (c < 0) { dx = -dx; dy = -dy; c = -c; }
+      if (c < cosA) continue;
+      let score = 0;
+      for (let db = -1; db <= 1; db++) {
+        for (const k of bins[(binOf[i] + db + NB) % NB]) {
+          if (!active[k]) continue;
+          if (Math.abs(-(P.xs[k] - P.xs[i]) * dy + (P.ys[k] - P.ys[i]) * dx) > band) continue;
+          if (-dy * P.nx[k] + dx * P.ny[k] < cosA) continue;
+          score += 1;
+        }
+      }
+      if (!best || score > best.score) best = { score, L: { cx: P.xs[i], cy: P.ys[i], dx, dy } };
+    }
+    if (!best || best.score < minVotes) break;
+    const fit = segmentAlong(P, best.L, active, { maxGap: o.maxGap, band });
+    if (!fit) { erase(select(P, best.L, cell, -Infinity, Infinity, active)); continue; }
+    if (fit.tb - fit.ta >= o.minLen && fit.L.rms <= o.maxRms) {
+      segs.push(toSeg(fit));
+      erase(select(P, fit.L, 2 * cell, fit.ta - 0.1, fit.tb + 0.1, active));
+    } else erase([...fit.support, ...select(P, fit.L, cell, fit.ta - 0.1, fit.tb + 0.1, active)]);
+  }
+  return segs.map(({ idx, ...s }) => s);
+}
+
+// Paint stripes only: keep an edge if, on its light side, an opposite edge (light -> dark)
+// runs parallel to it between minW and maxW away, overlapping at least half of the shorter
+// one: the two sides of a painted line, a dash, a crosswalk bar. Drops shadow edges, kerbs,
+// car outlines and patches.
+export function paintStripes(segs, { minW = 0.04, maxW = 0.6, angTol = 4 } = {}) {
+  const cosT = Math.cos((angTol * Math.PI) / 180);
+  const partner = (s, o) => {
+    if (s.n[0] * o.n[0] + s.n[1] * o.n[1] > -cosT) return false;
+    const ux = (s.b[0] - s.a[0]) / s.len, uy = (s.b[1] - s.a[1]) / s.len;
+    const mid = [(o.a[0] + o.b[0]) / 2, (o.a[1] + o.b[1]) / 2];
+    const w = (mid[0] - (s.a[0] + s.b[0]) / 2) * s.n[0] + (mid[1] - (s.a[1] + s.b[1]) / 2) * s.n[1];
+    if (w < minW || w > maxW) return false;
+    const t = (q) => (q[0] - s.a[0]) * ux + (q[1] - s.a[1]) * uy;
+    const lo = Math.max(0, Math.min(t(o.a), t(o.b))), hi = Math.min(s.len, Math.max(t(o.a), t(o.b)));
+    return hi - lo >= 0.5 * Math.min(s.len, o.len);
+  };
+  return segs.filter((s) => segs.some((o) => o !== s && partner(s, o)));
 }
 
 // ---------------------------------------------------------------- snapping a rough line

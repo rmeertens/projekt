@@ -73,7 +73,7 @@ Recorded while driving? Keep one set of extrinsics per camera **relative to the 
 ]
 ```
 
-Cameras that fire at slightly different times can each get the pose at their own timestamp with `"camera_poses": { "front": { ... } }` (others use `pose`). `pose` takes a 4×4 `matrix`, or `position` plus any rotation listed above (or just `yaw_deg`). Poses are taken relative to the first frame, so any odometry origin works. Images are matched by path, so each frame can have its own folder with the same file names. In the app, step through frames with ◀ ▶ (or `[` `]`), compare two frames with *vs frame* in the Preview tab, and mark lines in any frame: the same paint in two frames pairs like two cameras. The *demo sequence* link on the page (`?demo=seq`) shows a 3-frame example.
+Cameras that fire at slightly different times can each get the pose at their own timestamp with `"camera_poses": { "front": { ... } }` (others use `pose`). `pose` takes a 4×4 `matrix`, or `position` plus any rotation listed above (or just `yaw_deg`). Poses are taken relative to the first frame, so any odometry origin works. Images are matched by path, so each frame can have its own folder with the same file names. In the app, step through frames with ◀ ▶ (or `[` `]`), compare two frames with *vs frame* in the Preview tab, and mark lines in any frame: the same paint in two frames pairs like two cameras. The *demo sequence* link on the page (`?demo=seq`) shows a 6-frame example.
 
 ## 3. Share it
 

@@ -9,7 +9,7 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 
 - `index.html`, `css/style.css`: page and styles.
 - `js/camera.js`: camera models (OpenCV pinhole k1..k6/p1 p2, OpenCV fisheye / Kannala-Brandt), calibration parsing, nudges, and the format-preserving calibration writer. No DOM; runs in Node.
-- `js/lines.js`: edge detection on per-camera ground rasters (Sobel + NMS with dark→light normals, orientation-aware Hough + PCA segments), sub-pixel refinement in the original image, BEV-line snapping (same edge polarity in every camera), cross-camera matching. No DOM except `imageRGBA`.
+- `js/lines.js`: edge detection on per-camera ground rasters (Sobel + NMS with dark→light normals, then one of four line searches chosen by `det.method` in `detectLines`: orientation-aware Hough (default), LSD-style region growing, EDLines-style edge chains, RANSAC; the local ones end in `finish` (collinear merge + Hough-like refit); optional `paintStripes` filter), sub-pixel refinement in the original image, BEV-line snapping (same edge polarity in every camera), cross-camera matching. No DOM except `imageRGBA`.
 - `js/optimize.js`: auto-calibration (Levenberg-Marquardt, Huber loss) of unlocked cameras' nudges so same-label lines coincide. No DOM.
 - `js/ground.js`: GLSL ground projection shader (generated per camera count).
 - `js/io.js`: zip reader, folder drop, base64url + deflate-raw bundle encoding, image recompression.
@@ -23,11 +23,12 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 
 Conventions: world is z-up, ground is z = ground_height; internally cameras use the OpenCV optical frame and `cam.R` maps camera → world.
 
-Sequences: an optional `frames` list in the calibration gives per-frame rig → world poses (odometry) and images (`parseFrames` in `js/camera.js`, made relative to the first frame). `cam.rigR`/`cam.rigC` are the nudged pose on the rig, `cam.framePose` the current frame, `cam.R`/`cam.C` their composition (`applyNudge`). In `js/app.js`, `state.frames` always has at least one (implicit) frame, `state.frame` is the current one; lines have an optional `frame` name and are unique per (camera, frame, label) (`sameSlot`, `isActiveSlot`, `frameIdx`, `camAt(c, k)` for a camera posed in another frame). `?demo=seq` loads a 3-frame demo; `state.cmpFrame` drives the Preview's frame comparison (shader groups, `uGroups`).
+Sequences: an optional `frames` list in the calibration gives per-frame rig → world poses (odometry) and images (`parseFrames` in `js/camera.js`, made relative to the first frame). `cam.rigR`/`cam.rigC` are the nudged pose on the rig, `cam.framePose` the current frame, `cam.R`/`cam.C` their composition (`applyNudge`). In `js/app.js`, `state.frames` always has at least one (implicit) frame, `state.frame` is the current one; lines have an optional `frame` name and are unique per (camera, frame, label) (`sameSlot`, `isActiveSlot`, `frameIdx`, `camAt(c, k)` for a camera posed in another frame). `?demo=seq` loads a 6-frame demo; `state.cmpFrame` drives the Preview's frame comparison (shader groups, `uGroups`).
 
 ## Testing
 - Serve with `python3 -m http.server 8000` and open `/?demo` (the Align tab, `/?demo&tab=align`, shows the table). The demo should report 20 / 31 pairs in tolerance; nudging the left camera by yaw −1.5°, pitch +1° gives 31 / 31.
-- Sequence demo `/?demo=seq&tab=align`: 226 / 337 pairs; locking all but `left` and *Auto-calibrate* gives 337 / 337 (left yaw −1.50°, pitch +1.00°).
+- Sequence demo `/?demo=seq&tab=align` (6 frames, images rendered in Web Workers, `js/demo-worker.js`): 797 / 1160 pairs; locking all but `left` and *Auto-calibrate* gives 1160 / 1160 (left yaw −1.50°, pitch +1.00°).
+- Auto-align (`autoAlign` in `js/app.js`) puts back and holds any camera whose correction exceeds `ALIGN_MAX_DEG` / `ALIGN_MAX_M` (5° / 0.5 m) in a round: on real data, wrong auto pairs otherwise turn weakly constrained cameras by tens of degrees.
 - Auto features on the demo: lock all cameras except `left`, then *Auto-calibrate* with the demo lines gives 31 / 31 (left yaw ≈ −1.5°, pitch ≈ +1°); *Auto-align ⟳* from no lines recovers left to within ~0.01° (RMS ≈ 1 cm). Snapped BEV lines land within ~1.5 cm of the true paint edge.
 - `js/demo.js` anti-aliases per axis (pixel footprint along x and y) so edges are as sharp as a real camera's; after changing the renderer, regenerate `examples/starter-kit/images/*.jpg` from `?demo` (JPEG q0.9) and rebuild the kit zip.
 - Camera maths can be tested in Node by importing `js/camera.js` directly (round-trip project/unproject, `correctedCalibration` re-parse).

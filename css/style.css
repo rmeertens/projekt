@@ -352,6 +352,8 @@ body.tab-settings #same-bar { display: none !important; }
 .sliders .sfield input[type=range] { width: 100%; accent-color: var(--accent); cursor: pointer; }
 .sliders .sfield input[type=number] { width: 66px; padding: 2px 5px; }
 .sliders .chk { font-size: 12px; cursor: help; }
+.sliders .sfield.sel { grid-template-columns: minmax(120px, 1fr) minmax(156px, calc(1.3fr + 74px)); }
+.sliders .sfield select { width: 100%; }
 .sliders .chk span { display: inline-flex; gap: 6px; align-items: center; }
 
 /* Align tab: numbered steps */

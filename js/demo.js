@@ -2,16 +2,20 @@
 // pinhole camera on a road with lane lines, parking slots, a crosswalk and
 // calibration checkerboards. Images are rendered from the TRUE calibration; the
 // calibration handed to the tool has a small error in the left camera.
-// buildDemo({ sequence: true }) drives the car along the road: three frames with
+// buildDemo({ sequence: true }) drives the car along the road: six frames with
 // odometry (rig -> world poses) and a full set of images each.
 
 import { parseCalibration, unprojectCam, worldToPixel, inImage, poseInFrame, M3, DEG } from './camera.js';
 
-// the sequence: the car moves forward and drifts a little to the left while turning
+// the sequence: the car drives 10 m along the road, over the stop line and the crosswalk,
+// changing lane a little to the left (y = 0.45 (1 - cos(pi x / 10)), heading along the path)
 export const DEMO_FRAMES = [
-  { name: 't0', pose: { position: [0, 0, 0], yaw_deg: 0 } },
-  { name: 't1', pose: { position: [2.0, 0.12, 0], yaw_deg: 2.5 } },
-  { name: 't2', pose: { position: [4.0, 0.35, 0], yaw_deg: 5 } },
+  { name: 't0', pose: { position: [0.0, 0.000, 0], yaw_deg: 0.00 } },
+  { name: 't1', pose: { position: [2.0, 0.086, 0], yaw_deg: 4.75 } },
+  { name: 't2', pose: { position: [4.0, 0.311, 0], yaw_deg: 7.66 } },
+  { name: 't3', pose: { position: [6.0, 0.589, 0], yaw_deg: 7.66 } },
+  { name: 't4', pose: { position: [8.0, 0.814, 0], yaw_deg: 4.75 } },
+  { name: 't5', pose: { position: [10.0, 0.900, 0], yaw_deg: 0.00 } },
 ];
 
 const FISHEYE = (name, t, rpy) => ({
@@ -112,19 +116,38 @@ function ground(x, y, ax, ay) {
   return [r, g, b];
 }
 
-function renderCamera(cam) {
+// camera-frame rays through the pixel corners (u + 0.5, v + 0.5), u = 0..W, v = 0..H; the
+// same for every frame of a sequence, so they are computed once per camera (NaN: no ray)
+const rayCache = new Map();
+function rayTable(cam) {
+  const key = [cam.name, cam.model, cam.width, cam.height, cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join()].join('|');
+  let t = rayCache.get(key);
+  if (t) return t;
+  const W = cam.width, H = cam.height;
+  t = new Float32Array((W + 1) * (H + 1) * 3);
+  for (let v = 0, k = 0; v <= H; v++) {
+    for (let u = 0; u <= W; u++, k += 3) {
+      const r = unprojectCam(cam, u + 0.5, v + 0.5);
+      if (r) { t[k] = r[0]; t[k + 1] = r[1]; t[k + 2] = r[2]; } else t[k] = NaN;
+    }
+  }
+  rayCache.set(key, t);
+  return t;
+}
+
+// RGBA pixels of one camera's image, with the car at `car` (no DOM: also runs in a worker)
+export function renderPixels(cam, car = { c: 1, s: 0, x: 0, y: 0 }) {
+  carPose = car;
   const { width: W, height: H } = cam;
-  const canvas = document.createElement('canvas');
-  canvas.width = W; canvas.height = H;
-  const ctx = canvas.getContext('2d');
-  const img = ctx.createImageData(W, H);
+  const img = { data: new Uint8ClampedArray(W * H * 4) };
   const R = cam.R, C = cam.C;
   let hits = new Float64Array((W + 1) * 3); // x, y, valid  (or elevation, -, 0 for sky)
   let hitsBelow = new Float64Array((W + 1) * 3);
+  const rays = rayTable(cam);
   const castRow = (v, out) => {
     for (let u = 0; u <= W; u++) {
-      const r = unprojectCam(cam, u + 0.5, v + 0.5);
-      if (!r) { out[u * 3] = 0; out[u * 3 + 2] = 0; continue; }
+      const k = (v * (W + 1) + u) * 3, r = [rays[k], rays[k + 1], rays[k + 2]];
+      if (r[0] !== r[0]) { out[u * 3] = 0; out[u * 3 + 2] = 0; continue; }
       const dx = R[0] * r[0] + R[1] * r[1] + R[2] * r[2];
       const dy = R[3] * r[0] + R[4] * r[1] + R[5] * r[2];
       const dz = R[6] * r[0] + R[7] * r[1] + R[8] * r[2];
@@ -165,8 +188,47 @@ function renderCamera(cam) {
     }
     [hits, hitsBelow] = [hitsBelow, hits];
   }
-  ctx.putImageData(img, 0, 0);
+  carPose = { c: 1, s: 0, x: 0, y: 0 };
+  return img.data;
+}
+
+function toCanvas(px, W, H) {
+  const canvas = document.createElement('canvas');
+  canvas.width = W; canvas.height = H;
+  canvas.getContext('2d').putImageData(new ImageData(px, W, H), 0, 0);
   return canvas;
+}
+
+// Render every job ({cam, car}) -> pixel arrays, in parallel workers when the browser has
+// them (the images are independent), else one after the other here.
+async function renderAll(jobs) {
+  const n = Math.min(jobs.length, Math.max(1, Math.min(8, (globalThis.navigator?.hardwareConcurrency || 2) - 1)));
+  const plain = (cam) => ({ name: cam.name, model: cam.model, width: cam.width, height: cam.height, fx: cam.fx, fy: cam.fy, cx: cam.cx, cy: cam.cy,
+    skew: cam.skew, dist: [...cam.dist], maxFov: cam.maxFov, R: [...cam.R], C: [...cam.C] });
+  if (typeof Worker !== 'undefined' && n > 1) {
+    const pool = [];
+    try {
+      for (let i = 0; i < n; i++) pool.push(new Worker(new URL('./demo-worker.js', import.meta.url), { type: 'module' }));
+      const out = new Array(jobs.length);
+      let next = 0;
+      await Promise.all(pool.map((w) => new Promise((resolve, reject) => {
+        const give = () => {
+          if (next >= jobs.length) return resolve();
+          const id = next++;
+          w.postMessage({ id, cam: plain(jobs[id].cam), car: jobs[id].car });
+        };
+        w.onmessage = (e) => { out[e.data.id] = e.data.px; give(); };
+        w.onerror = (e) => reject(e);
+        give();
+      })));
+      return out;
+    } catch (e) {
+      console.warn('demo: rendering in workers failed, rendering here instead', e);
+    } finally {
+      for (const w of pool) w.terminate();
+    }
+  }
+  return jobs.map((j) => renderPixels(j.cam, j.car));
 }
 
 // Visible part (longest run) of a ground segment in a camera image
@@ -190,19 +252,18 @@ function visibleRun(cam, a, b, maxRange, car = { c: 1, s: 0, x: 0, y: 0 }) {
   return len > 1.2 ? best : null;
 }
 
-export function buildDemo({ sequence = false } = {}) {
+export async function buildDemo({ sequence = false } = {}) {
   const truth = parseCalibration({ cameras: TRUE_CAMS, ...(sequence ? { frames: DEMO_FRAMES } : {}) });
   const frames = sequence ? truth.frames : [{ name: '', R: M3.I(), t: [0, 0, 0] }];
   const images = {};
   const lines = [];
+  const jobs = [];
   for (const f of frames) {
     // the cameras where they are in this frame
     const cams = truth.cameras.map((cam) => ({ ...cam, ...poseInFrame(cam.rigR, cam.rigC, f) }));
     const car = { c: f.R[0], s: f.R[3], x: f.t[0], y: f.t[1] };
-    carPose = car;
     const file = (cam) => (sequence ? `${f.name}/${cam.image}` : cam.image);
-    for (const cam of cams) images[file(cam)] = renderCamera(cam);
-    carPose = { c: 1, s: 0, x: 0, y: 0 };
+    for (const cam of cams) jobs.push({ file: file(cam), cam, car });
     // annotations from the true calibration (shrunk a bit so endpoints sit inside the paint)
     for (const seg of DEMO_SEGMENTS) {
       const found = [];
@@ -217,11 +278,17 @@ export function buildDemo({ sequence = false } = {}) {
       if (found.length >= 2 || sequence) lines.push(...found);
     }
   }
+  const pixels = await renderAll(jobs);
+  jobs.forEach((j, i) => { images[j.file] = toCanvas(pixels[i], j.cam.width, j.cam.height); });
+  rayCache.clear();
   // a single camera's line pairs with nothing: drop labels seen only once
   const count = new Map();
   for (const l of lines) count.set(l.label, (count.get(l.label) || 0) + 1);
   const kept = lines.filter((l) => count.get(l.label) >= 2);
-  for (const l of kept) { l.a = l.a.map((v) => Math.round(v * 10) / 10); l.b = l.b.map((v) => Math.round(v * 10) / 10); }
+  // (the sequence keeps 0.01 px: far-apart frames compare copies of a line that do not overlap,
+  // where 0.1 px of rounding at 9 m from a fisheye would already tilt them by ~0.2°)
+  const q = sequence ? 100 : 10;
+  for (const l of kept) { l.a = l.a.map((v) => Math.round(v * q) / q); l.b = l.b.map((v) => Math.round(v * q) / q); }
 
   // calibration handed to the user: left camera is off by 1.5 deg yaw and 1 deg pitch
   const calib = JSON.parse(JSON.stringify({ world_up: 'z', ground_height: 0, cameras: TRUE_CAMS }));
