@@ -23,7 +23,10 @@
   <div class="actions">
     <span id="status"></span>
     <a class="btn" href="examples/projekt-starter-kit.zip" download title="Example images + calibration to edit and replace with your own">⬇ Starter kit</a>
-    <button id="btn-demo">Load demo</button>
+    <div class="menu" id="demo-menu">
+      <button id="btn-demo" aria-haspopup="true" aria-expanded="false" title="Synthetic demos and real data from open driving datasets">Demos ▾</button>
+      <div class="menu-list" id="demo-list" hidden></div>
+    </div>
     <button id="btn-share" class="primary">Share / download</button>
     <button id="btn-help">How it works</button>
   </div>
@@ -43,7 +46,8 @@
         <input id="url-input" type="url" placeholder="…or load from a URL (JSON, bundle or .zip)">
         <button id="btn-url">Load</button>
       </div>
-      <p class="kit-hint">New here? Get the <a href="examples/projekt-starter-kit.zip" download>starter kit</a>: example images, a calibration file and a README. Drop the zip on this page to see it, then replace the images and calibration with your own. Shots taken while driving? Try the <a href="?demo=seq" id="btn-demo-seq" title="The demo car driving: 3 frames with odometry (vehicle poses) and images">demo sequence</a>.</p>
+      <p class="kit-hint">New here? Get the <a href="examples/projekt-starter-kit.zip" download>starter kit</a>: example images, a calibration file and a README. Drop the zip on this page to see it, then replace the images and calibration with your own. Shots taken while driving? Try the <a href="?demo=seq" id="btn-demo-seq" title="The demo car driving: 3 frames with odometry (vehicle poses) and images">demo sequence</a>, or real data under <i>Demos</i>.</p>
+      <p id="demo-note" class="kit-hint demo-note" hidden></p>
       <div id="unmatched"></div>
     </section>
 
@@ -260,7 +264,7 @@
     <figure><img src="img/help/ghosting.svg" alt="Aligned versus doubled lines" loading="lazy"><figcaption>With a correct calibration a painted line from two cameras lands in one place. A calibration error shows as a doubled line: an angle and an offset between the copies.</figcaption></figure>
   </div>
   <ol>
-    <li><b>Load</b> your images and a calibration JSON (format below), or click <i>Load demo</i>. The demo's left camera is deliberately off by 1.5° yaw and 1° pitch.</li>
+    <li><b>Load</b> your images and a calibration JSON (format below), or open one under <i>Demos</i>: the synthetic surround view (its left camera is deliberately off by 1.5° yaw and 1° pitch), the synthetic sequence, or excerpts of the open datasets nuScenes, Argoverse 2 and KITTI (several cameras, several frames with odometry, the calibration as published; non-commercial licenses, see the note in the Data panel).</li>
     <li><b>Look</b> (<b>Preview</b> tab, key <kbd>1</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <b>⛶</b> next to a view's title (or <kbd>F</kbd>) shows it full screen; <kbd>Esc</kbd> leaves. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment.
       <div class="figs">
         <figure><img src="img/help/bev_before.webp" alt="Bird's-eye view with a misaligned camera" loading="lazy"><figcaption>Demo, bird's-eye view (tinted): the left camera (green) is off by 1.5° yaw and 1° pitch, so its lines and the checkerboard appear doubled.</figcaption></figure>
@@ -343,7 +347,7 @@
       "images": { "front": "t1/front.jpg", "left": "t1/left.jpg" } }               // matched by path
   ]
 }</pre>
-  <p>Lines of a sequence name their frame: <code>{ "camera": "front", "frame": "t1", "label": "L1", ... }</code> (none: the first frame).</p>
+  <p>Cameras that fire at different times can each have the vehicle pose at their own timestamp: <code>"camera_poses": { "front": { ...pose... } }</code> in a frame (others use <code>pose</code>). Lines of a sequence name their frame: <code>{ "camera": "front", "frame": "t1", "label": "L1", ... }</code> (none: the first frame).</p>
   <p>The tool is static and runs fully in your browser; nothing is uploaded. Nudges: <i>yaw</i> turns about world Z, <i>pitch</i> tilts the optical axis down (+), <i>roll</i> rotates about the optical axis; <i>x/y/z</i> shift the camera in world metres.</p>
 </dialog>
 

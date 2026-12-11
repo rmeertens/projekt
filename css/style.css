@@ -241,6 +241,16 @@ dialog#help .close { position: absolute; right: 12px; top: 10px; font-size: 16px
 #status.err { color: var(--warn); white-space: normal; max-height: 40px; overflow: auto; }
 .drop a, .kit-hint a { color: var(--accent); }
 .kit-hint { font-size: 12px; color: var(--muted); margin: 8px 0 0; }
+.demo-note { padding: 6px 8px; border: 1px solid var(--line); border-radius: 6px; background: #0b0d12; }
+/* Demos menu */
+.menu { position: relative; }
+.menu-list { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: 330px; display: flex; flex-direction: column; gap: 2px; padding: 6px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; box-shadow: 0 10px 30px #000a; }
+.menu-list[hidden] { display: none; }
+.menu-list .mh { font-size: 10.5px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); padding: 6px 8px 2px; }
+.menu-list button { display: block; width: 100%; text-align: left; padding: 6px 8px; border: 0; background: none; border-radius: 6px; }
+.menu-list button:hover, .menu-list button:focus-visible { background: #1b2230; }
+.menu-list button b { display: block; font-weight: 600; color: var(--text); font-size: 13px; }
+.menu-list button small { display: block; color: var(--muted); font-size: 11.5px; margin-top: 1px; }
 a.btn { background: var(--panel2); border: 1px solid var(--line); border-radius: 6px; padding: 4px 10px; color: inherit; text-decoration: none; display: inline-block; }
 a.btn:hover { border-color: #3d475b; background: #232938; }
 .url-row { display: flex; gap: 6px; margin-top: 8px; }

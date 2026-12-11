@@ -14,6 +14,7 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 - `js/ground.js`: GLSL ground projection shader (generated per camera count).
 - `js/io.js`: zip reader, folder drop, base64url + deflate-raw bundle encoding, image recompression.
 - `js/app.js`: UI, three.js scene, annotator, share dialog, URL loading (`?config=`, `#b=`, `?demo`, `?tab=`). The main area has four tabs (Preview, Lines, Align, Settings) that show different panels of one CSS grid (`body.tab-*` classes in `css/style.css`); line detection parameters live in `state.settings.det` (`DET_FIELDS`, stored in localStorage).
+- `examples/datasets/<name>/`: excerpts of open datasets (nuScenes, Argoverse 2, KITTI; CC BY-NC-SA, README with source in each) as calibration.json + frames + images, listed in `DEMOS` in `js/app.js` (`?demo=nuscenes|argoverse2|kitti`). Rebuilt by the scripts in `tools/datasets/` (see its README); they fetch the public files over HTTPS.
 - `js/demo.js`: synthetic surround-view rig (left camera deliberately off by 1.5° yaw / 1° pitch).
 - `examples/starter-kit/`: the downloadable starter kit (same rig as the demo, as files + README). Also used by `?config=examples/starter-kit/calibration.json&lines=lines.json`.
 - `examples/projekt-starter-kit.zip`: built from the folder above. **After changing the kit, `tools/make_link.py` or the calibration format, rebuild it**: `node tools/build_format_reference.mjs && python3 tools/build_starter_kit.py`, and commit the zip.

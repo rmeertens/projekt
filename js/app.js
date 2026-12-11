@@ -174,7 +174,7 @@ function sceneBounds() {
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
   // every camera in every frame of a sequence
   for (const f of state.frames.length ? state.frames : [null]) for (const { cam } of state.cams) {
-    const C = f ? poseInFrame(cam.rigR, cam.rigC, f).C : cam.C;
+    const C = f ? poseInFrame(cam.rigR, cam.rigC, f, cam.name).C : cam.C;
     x0 = Math.min(x0, C[0]); x1 = Math.max(x1, C[0]); y0 = Math.min(y0, C[1]); y1 = Math.max(y1, C[1]);
   }
   return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, ext: Math.max(x1 - x0, y1 - y0) + 2 * state.settings.maxRange };
@@ -346,7 +346,7 @@ function lineTag(l) { return multiFrame() ? `${l.camera}@${state.frames[frameIdx
 // a camera posed in frame k (the camera itself for the current frame)
 function camAt(c, k = state.frame) {
   if (k === state.frame || !state.frames[k]) return c.cam;
-  return { ...c.cam, framePose: state.frames[k], ...poseInFrame(c.cam.rigR, c.cam.rigC, state.frames[k]) };
+  return { ...c.cam, framePose: state.frames[k], ...poseInFrame(c.cam.rigR, c.cam.rigC, state.frames[k], c.cam.name) };
 }
 
 function groundSeg(line) {
@@ -834,6 +834,7 @@ async function sniffType(blob) {
 }
 
 async function loadItems(items) {
+  $('demo-note').hidden = true; // your own data now
   const queue = [...items];
   const jsons = [];
   const errors = [];
@@ -1984,7 +1985,8 @@ function clearAutoLines() {
 const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
 // one solver run; applies the result to the cameras
 function calibrateOnce() {
-  const frameOf = (l) => { const k = frameIdx(l); return k < 0 ? undefined : state.frames[k].implicit ? null : state.frames[k]; };
+  // the line's frame pose (that camera's own pose when the frame has per-camera poses)
+  const frameOf = (l) => { const k = frameIdx(l), f = state.frames[k]; return k < 0 ? undefined : f.implicit ? null : f.cams?.[l.camera] || f; };
   const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf });
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
@@ -2227,7 +2229,7 @@ function updateResults() {
   renderGroups();
   renderCalInfo();
   if (!lastResults.length) {
-    el.innerHTML = '<p class="empty">Mark the same ground line in two or more cameras (same label) to compare where they project. Try <b>Load demo</b>.</p>';
+    el.innerHTML = '<p class="empty">Mark the same ground line in two or more cameras (same label) to compare where they project. Try a demo (<b>Demos</b>, top right) and <i>Auto-align</i>.</p>';
     return;
   }
   const colorOf = (name) => camByName(name)?.color || '#888';
@@ -2856,7 +2858,7 @@ $('sh-dl-bundle').addEventListener('click', async () => {
 
 // ---------------------------------------------------------------- demo
 async function loadDemo({ sequence = false } = {}) {
-  $('busy').hidden = false;
+  $('busy').textContent = 'Rendering demo images…'; $('busy').hidden = false;
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
   const demo = buildDemo({ sequence });
@@ -2876,8 +2878,70 @@ async function loadDemo({ sequence = false } = {}) {
   selectCam(2);
   $('busy').hidden = true;
 }
-$('btn-demo').addEventListener('click', () => loadDemo());
-$('btn-demo-seq').addEventListener('click', (e) => { e.preventDefault(); loadDemo({ sequence: true }); });
+$('btn-demo-seq').addEventListener('click', (e) => { e.preventDefault(); openDemo('seq'); });
+
+// ---- demos: synthetic ones (rendered in the browser) and excerpts of open driving datasets
+// (examples/datasets/<dir>: calibration.json with frames + images; built by tools/datasets/)
+const DEMOS = [
+  { id: 'synthetic', group: 'Synthetic', title: 'Surround view', sub: '5 cameras, the left one 1.5° / 1° off', synth: {} },
+  { id: 'seq', group: 'Synthetic', title: 'Sequence', sub: 'the same car driving: 3 frames with odometry', synth: { sequence: true } },
+  { id: 'nuscenes', group: 'Open datasets', title: 'nuScenes · Boston', sub: '6 cameras, 5 frames · crosswalk, centre line', dir: 'nuscenes-boston',
+    settings: { maxRange: 20 }, source: 'nuScenes v1.0-mini (Motional), scene-0103', url: 'https://www.nuscenes.org', license: 'CC BY-NC-SA 4.0' },
+  { id: 'argoverse2', group: 'Open datasets', title: 'Argoverse 2 · crosswalk', sub: '7 ring cameras, 4 frames · drives over a crosswalk', dir: 'argoverse2-crosswalk',
+    settings: { maxRange: 20 }, source: 'Argoverse 2 Sensor Dataset (Argo AI), val log 1f434d15', url: 'https://www.argoverse.org', license: 'CC BY-NC-SA 4.0' },
+  { id: 'kitti', group: 'Open datasets', title: 'KITTI · stereo', sub: '2 colour cameras, 4 frames · lane dashes, tram tracks', dir: 'kitti-tram',
+    settings: { maxRange: 30 }, source: 'KITTI raw data (KIT / TTIC), 2011_09_26_drive_0001', url: 'https://www.cvlibs.net/datasets/kitti/raw_data.php', license: 'CC BY-NC-SA 3.0' },
+];
+function renderDemoMenu() {
+  const el = $('demo-list');
+  let html = '', group = '';
+  for (const d of DEMOS) {
+    if (d.group !== group) { group = d.group; html += `<div class="mh">${esc(group)}</div>`; }
+    html += `<button data-demo="${d.id}"><b>${esc(d.title)}</b><small>${esc(d.sub)}${d.license ? ` · ${esc(d.license)}` : ''}</small></button>`;
+  }
+  el.innerHTML = html;
+}
+renderDemoMenu();
+function toggleDemoMenu(open = $('demo-list').hidden) {
+  $('demo-list').hidden = !open;
+  $('btn-demo').setAttribute('aria-expanded', String(open));
+}
+$('btn-demo').addEventListener('click', (e) => { e.stopPropagation(); toggleDemoMenu(); });
+$('demo-list').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-demo]');
+  if (!b) return;
+  toggleDemoMenu(false);
+  openDemo(b.dataset.demo);
+});
+document.addEventListener('click', (e) => { if (!e.target.closest('#demo-menu')) toggleDemoMenu(false); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('demo-list').hidden) toggleDemoMenu(false); });
+
+// load a demo and put it in the address bar (?demo=<id>), so the link opens it again
+async function openDemo(id) {
+  const params = new URLSearchParams(location.search);
+  for (const k of ['config', 'lines', 'image']) params.delete(k);
+  params.set('demo', id);
+  history.replaceState(null, '', `${location.pathname}?${params}`);
+  await loadDemoById(id);
+}
+async function loadDemoById(id) {
+  const d = DEMOS.find((x) => x.id === id) || (/^seq/.test(id) ? DEMOS[1] : DEMOS[0]);
+  const note = $('demo-note');
+  note.hidden = !d.dir;
+  if (!d.dir) { status(''); return loadDemo(d.synth); }
+  note.innerHTML = `<b>${esc(d.title)}</b>: ${esc(d.source)}. <a href="${d.url}" target="_blank" rel="noopener">Source</a>, license <b>${esc(d.license)}</b> (non-commercial); `
+    + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
+  $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
+  try {
+    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1;
+    state.activeCam = 0; state.pendingLocked = null;
+    await loadFromUrl(`examples/datasets/${d.dir}/calibration.json`);
+    applySettings({ blend: 'average', ...d.settings });
+    resetHistory(); saveLines();
+    fitViews(); fitImageView();
+    status(`Loaded ${d.title} (${d.license})`, 'ok');
+  } catch (e) { status('⚠ ' + e.message, 'err'); } finally { $('busy').hidden = true; }
+}
 
 // ---------------------------------------------------------------- startup
 function urlSettings(params) {
@@ -2903,7 +2967,7 @@ async function loadFromLocation() {
       state.lines = [];
       await loadFromUrl(params.get('config'), { images: params.getAll('image'), lines: params.get('lines') });
     } else if (params.has('demo')) {
-      await loadDemo({ sequence: /^seq/.test(params.get('demo')) });
+      await loadDemoById(params.get('demo'));
     } else return false;
   } catch (e) {
     status('⚠ Could not load from the link: ' + e.message, 'err');

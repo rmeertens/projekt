@@ -17,6 +17,20 @@ The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2
 - **Sequences** (several shots while driving, with odometry): add a `frames` list to the calibration, one entry per moment with the vehicle pose and that moment's images (below). The camera calibration stays relative to the vehicle; each frame places the whole rig with its pose. Step through frames with ◀ ▶ or `[` `]` (the views move along), compare two frames in the Preview tab (*vs frame*: fade or difference between the two surround views, all cameras at once), and mark or auto-find lines in any frame: lines of the same paint in different frames pair like lines of different cameras, also for the same camera, so auto-calibration and auto-align use every frame. Try the *demo sequence* link in the Data panel (`?demo=seq`).
 - **Adjust** each camera's yaw/pitch/roll/xyz and fx/fy/cx/cy with sliders, then **download the calibration** with the changes written back in your own format (matrix stays a matrix, quaternion a quaternion, rpy stays rpy, K stays K).
 
+## Demos
+
+*Demos* (top right) opens a synthetic surround-view rig (left camera deliberately 1.5° / 1° off; `?demo`), the same rig driving (`?demo=seq`), and short excerpts of open driving datasets, each with several cameras and several frames with odometry, converted by the scripts in [`tools/datasets/`](tools/datasets/) and stored in [`examples/datasets/`](examples/datasets/):
+
+| Demo | Link | Cameras | Frames | Source / license |
+|---|---|---|---|---|
+| nuScenes · Boston | `?demo=nuscenes` | 6 pinhole (undistorted) | 5, 0.5 s apart, per-camera poses | nuScenes v1.0-mini scene-0103, CC BY-NC-SA 4.0 |
+| Argoverse 2 · crosswalk | `?demo=argoverse2` | 7 ring cameras (radial distortion) | 4, per-camera poses | Argoverse 2 Sensor, val log 1f434d15, CC BY-NC-SA 4.0 |
+| KITTI · stereo | `?demo=kitti` | 2 colour cameras (rectified) | 4, OXTS poses | KITTI raw 2011_09_26_drive_0001, CC BY-NC-SA 3.0 |
+
+The dataset excerpts are for non-commercial use only (see the README in each folder). Ground heights come from a plane fitted to each dataset's lidar; projecting that lidar through the converted calibrations lands on the right pixels in every camera.
+
+Expect real data to miss the synthetic demo's 5 cm / 1° tolerance with the published calibrations: roads have camber and slopes (1–3 % in these clips) that a single flat ground plane ignores, far-away paint is only a few pixels wide, and cameras on a moving car are not triggered at the same instant. KITTI's stereo pair agrees to about 5 cm / 0.2°; nuScenes and Argoverse 2 neighbours, which overlap only at the image edges, to roughly 10–25 cm / 2°. Adjust *Max range* and tolerances in Settings, or use the demos to see how *Auto-align* behaves on real images.
+
 ## Starter kit
 
 [Download `projekt-starter-kit.zip`](https://projekt.meertens.dev/examples/projekt-starter-kit.zip): example images, `calibration.json`, `lines.json`, a README explaining every field, `reference/all_formats.json` (one camera written in every supported convention) and `tools/make_link.py`. Drop the zip or the unzipped folder onto the page, then replace the images and calibration with your own. The source is in [`examples/starter-kit/`](examples/starter-kit/).
@@ -61,6 +75,7 @@ The calibration format is documented under "How it works" in the app; `examples/
 ```
 
 - The cameras' extrinsics are relative to the vehicle (rig). Each frame's `pose` maps vehicle → world (odometry), as a 4×4 `matrix`, or `position` plus any rotation the extrinsics accept (`quaternion_wxyz`, `rpy_deg`, `rotation_matrix`, ...) or just `yaw_deg`; `"type": "world_to_rig"` for the inverse. Axes follow `world_up`.
+- Cameras that fire at slightly different times can each get their own vehicle pose in a frame: `"camera_poses": { "front": { ...pose... }, "back": { ... } }` (the odometry at that camera's timestamp); cameras not listed use `pose`.
 - Poses are made relative to the first frame, so odometry in any world (even UTM) works; the ground is `z = ground_height` in the first frame's vehicle frame.
 - `images` maps camera → file, matched by path (`t1/front.jpg`), so every frame can use the same file names in its own folder. Drop the whole folder or a zip.
 - Lines carry the frame they were marked in: `{ "camera": "front", "frame": "t1", "label": "L1", "a": [...], "b": [...] }` (no `frame`: the first one).

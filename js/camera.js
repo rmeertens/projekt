@@ -273,18 +273,28 @@ export function parseFrames(list, worldUp = 'z', warnings = []) {
     let images = f.images ?? f.cameras ?? {};
     if (Array.isArray(images)) images = Object.fromEntries(images.map((x) => [x.camera ?? x.name, x.image ?? x.file ?? x.path]));
     images = Object.fromEntries(Object.entries(images).filter(([, v]) => typeof v === 'string'));
-    return { name, R: Ri, t: ti, images, time: f.time ?? f.timestamp ?? f.stamp ?? null };
+    // optional per-camera rig poses: cameras that fire at slightly different times see the
+    // rig where it was at their own timestamp
+    const cams = {};
+    for (const [cam, cp] of Object.entries(f.camera_poses ?? f.poses ?? {})) {
+      const q = parseRigPose(cp);
+      cams[cam] = { R: M3.mul(W, M3.mul(q.R, M3.T(W))), t: M3.mv(W, q.t) };
+    }
+    return { name, R: Ri, t: ti, images, cams, time: f.time ?? f.timestamp ?? f.stamp ?? null };
   });
   if (!raw.length) return [];
   // express everything in the first frame's rig frame (odometry often has a far-away origin)
   const R0T = M3.T(raw[0].R), t0 = raw[0].t;
-  return raw.map((f) => ({ ...f, R: M3.mul(R0T, f.R), t: M3.mv(R0T, sub(f.t, t0)) }));
+  const rel = (p) => ({ R: M3.mul(R0T, p.R), t: M3.mv(R0T, sub(p.t, t0)) });
+  return raw.map((f) => ({ ...f, ...rel(f), cams: Object.fromEntries(Object.entries(f.cams).map(([k, p]) => [k, rel(p)])) }));
 }
 
-// a camera's world pose in a frame (frame = {R, t} or null for the rig itself)
-export function poseInFrame(rigR, rigC, f) {
+// a camera's world pose in a frame (frame = {R, t, cams?} or null for the rig itself);
+// name: the camera, for a frame with per-camera poses
+export function poseInFrame(rigR, rigC, f, name) {
   if (!f) return { R: rigR, C: rigC };
-  return { R: M3.mul(f.R, rigR), C: add(M3.mv(f.R, rigC), f.t) };
+  const p = (name != null && f.cams?.[name]) || f;
+  return { R: M3.mul(p.R, rigR), C: add(M3.mv(p.R, rigC), p.t) };
 }
 
 // Re-derive intrinsics for an image of a different resolution than the calibration.
@@ -319,7 +329,7 @@ export function nudgedPose(baseR, baseC, n) {
 export function applyNudge(cam) {
   const { R, C } = nudgedPose(cam.baseR, cam.baseC, cam.nudge);
   cam.rigR = R; cam.rigC = C;
-  ({ R: cam.R, C: cam.C } = poseInFrame(R, C, cam.framePose));
+  ({ R: cam.R, C: cam.C } = poseInFrame(R, C, cam.framePose, cam.name));
   applyIntrinsics(cam);
 }
 
