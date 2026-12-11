@@ -2481,8 +2481,9 @@ function lineNearScreen(k, cx, cy) {
   if (!r) return null;
   const x = cx - vr.left, y = cy - vr.top, cam = k === '2d' ? cam2d : cam3d, g = state.settings.groundZ + 0.01;
   let best = null;
-  for (const l of shownLines()) {
-    const seg = groundSeg(l);
+  // the lines as drawn on the views (overlayLines / overlaySeg), none if the Preview hides them
+  for (const l of state.tab === 'preview' && !state.settings.previewLines ? [] : overlayLines()) {
+    const seg = overlaySeg(l);
     const sp = seg && projSeg([seg[0][0], seg[0][1], g], [seg[1][0], seg[1][1], g], cam, r);
     if (!sp) continue;
     const [p, q] = sp, dx = q[0] - p[0], dy = q[1] - p[1];
