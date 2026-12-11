@@ -12,6 +12,7 @@ export const BLEND_MODES = {
   nearest: 3,
   difference: 4,
   fade: 5,
+  diffall: 6,
 };
 
 const VERT = /* glsl */ `
@@ -184,6 +185,19 @@ void main() {
     for (int i = 0; i < N; i++) {
       float d = length(w.xy - uPos[i].xy);
       if (wt[i] > 0.0 && d < best) { best = d; col = c[i].rgb; }
+    }
+  } else if (uMode == 6) {
+    // every overlap: grey where the cameras agree; where one camera sees more paint than the
+    // others there, its own colour
+    if (nValid < 2) {
+      for (int i = 0; i < N; i++) col += c[i].rgb * wt[i];
+      col = vec3(lum(col / sw) * 0.18);
+    } else {
+      float m = 0.0;
+      for (int i = 0; i < N; i++) if (wt[i] > 0.0) m += lum(c[i].rgb);
+      m /= float(nValid);
+      col = vec3(m * 0.35);
+      for (int i = 0; i < N; i++) if (wt[i] > 0.0) col += max(lum(c[i].rgb) - m, 0.0) * uCol[i] * 2.6;
     }
   } else if (uMode == 5) {
     // fade from camera A to camera B where both see the ground

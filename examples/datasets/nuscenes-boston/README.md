@@ -12,3 +12,5 @@ Built with `python3 tools/datasets/nuscenes.py <cache> scene-0103 4,5,6,7,8 exam
 
 **Source and license**: nuScenes by Motional, https://www.nuscenes.org, released under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/) and the [nuScenes terms of use](https://www.nuscenes.org/terms-of-use). Non-commercial use only. This excerpt (downscaled images, converted calibration) is shared under the same license.
 Caesar et al., "nuScenes: A multimodal dataset for autonomous driving", CVPR 2020.
+
+`nuscenes-boston.mcap` is the same excerpt as an MCAP recording (ROS 2, zstd): one `CompressedImage` + `CameraInfo` topic per camera, the camera mounts on `/tf_static` and the ego poses on `/tf`, written by `tools/datasets/make_mcap.py`. It is the *sample recording* on the Data tab, for trying the MCAP topic picker. Same source and license as above.

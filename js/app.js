@@ -9,6 +9,7 @@ import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegme
 import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
+import { looksLikeMcap } from './mcap.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
 
@@ -1022,8 +1023,14 @@ async function sniffType(blob) {
 // and fixed parameters, never images, calibration, lines or URLs
 const track = (name, params = {}) => { try { window.gtag?.('event', name, params); } catch {} };
 
-async function loadItems(items) {
-  track('load_data', { source: 'files' });
+async function loadItems(items, { source = 'files' } = {}) {
+  const mc = items.find((it) => /\.mcap$/i.test(it.name));
+  if (mc) { // a recording: pick its topics first (other files of the drop are left out)
+    openMcapPanel(mc.blob, baseName(mc.name));
+    if (items.length > 1) status(`Opened ${baseName(mc.name)}; the other ${items.length - 1} file(s) were left out`, 'warn');
+    return;
+  }
+  if (source !== 'mcap_topics') track('load_data', { source }); // (a recording was counted when it was opened)
   $('demo-note').hidden = true; // your own data now
   const queue = [...items];
   const jsons = [];
@@ -1055,6 +1062,8 @@ async function loadItems(items) {
   }
   if (!loaded) { bindImages(); updateAll({ refit: false }); }
   status(errors.length ? '⚠ ' + [...errors, ...notes].join(' · ') : `Loaded ${items.length} item(s)` + (notes.length ? ' · ' + notes.join(' · ') : ''), errors.length ? 'err' : 'ok');
+  // loaded from the Data tab: go and look at it
+  if (loaded && !errors.length && state.tab === 'data' && state.cams.length && source !== 'url') setTab('preview');
 }
 
 async function loadFromUrl(url, extra = {}) {
@@ -1062,9 +1071,10 @@ async function loadFromUrl(url, extra = {}) {
   status(`Fetching ${url}…`);
   const abs = new URL(url, location.href).href;
   const blob = await fetchBlob(abs);
+  if (/\.mcap(\?|#|$)/i.test(abs) || await looksLikeMcap(blob)) return openMcapPanel(blob, baseName(new URL(abs).pathname) || 'recording.mcap');
   const errors = [];
   if (/\.zip(\?|#|$)/i.test(abs) || blob.type.includes('zip')) {
-    await loadItems((await readZip(await blob.arrayBuffer())));
+    await loadItems((await readZip(await blob.arrayBuffer())), { source: 'url' });
   } else {
     errors.push(...await loadObject(JSON.parse(await blob.text()), { baseUrl: abs }));
   }
@@ -1165,6 +1175,7 @@ $('cam-all').addEventListener('change', (e) => setVisible(() => e.target.checked
 const solo = (c) => c.visible && state.cams.length > 1 && state.cams.every((x) => x === c || !x.visible);
 function renderCamList() {
   queueMicrotask(renderCalInfo);
+  renderHomeLoaded();
   const el = $('cam-list');
   updateCamAll();
   if (!state.cams.length) { el.innerHTML = '<p class="empty">No cameras yet.</p>'; return; }
@@ -2856,6 +2867,7 @@ const BLEND_HINTS = {
   checker: 'Tiles alternate between cameras: lines should run straight across tile borders.',
   nearest: 'Each point from the closest camera: look for kinks at the seams.',
   difference: 'Where A and B both see the ground: red only in A, cyan only in B, grey where they agree.',
+  diffall: 'Every place two or more cameras see the ground: grey where they agree; paint only one camera sees shows in that camera\'s colour (as in Tinted).',
   fade: 'Slide from camera A to camera B (or press Play): anything that moves while you slide is misaligned.',
 };
 function updateBlendUI() {
@@ -2964,7 +2976,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ---- main tabs
-const TABS = ['preview', 'lines', 'align', 'settings'];
+const TABS = ['data', 'preview', 'lines', 'align', 'settings'];
 function setTab(t) {
   if (!TABS.includes(t)) t = 'preview';
   if (fsEl && t !== state.tab) exitFull();
@@ -2980,13 +2992,18 @@ function setTab(t) {
 for (const b of document.querySelectorAll('#main-tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
-  const i = ['1', '2', '3', '4'].indexOf(e.key);
+  const i = ['1', '2', '3', '4', '5'].indexOf(e.key);
   if (i >= 0) setTab(TABS[i]);
 });
 {
-  let t = new URLSearchParams(location.search).get('tab');
-  if (!t) try { t = localStorage.getItem('projekt.tab'); } catch {}
-  setTab(t || 'preview');
+  // a bare visit opens the Data tab (the home page); a link with data opens where you were
+  const q = new URLSearchParams(location.search);
+  let t = q.get('tab');
+  if (!t && (q.has('demo') || q.has('config') || new URLSearchParams(location.hash.slice(1)).has('b'))) {
+    try { t = localStorage.getItem('projekt.tab'); } catch {}
+    if (!t || t === 'data') t = 'preview';
+  }
+  setTab(t || 'data');
 }
 
 // ---- Lines tab: line pairs table (labels x cameras)
@@ -3108,7 +3125,7 @@ for (const t of [drop, document.body]) {
 }
 $('btn-url').addEventListener('click', () => {
   const u = $('url-input').value.trim();
-  if (u) loadFromUrl(u).catch((e) => status('⚠ ' + e.message, 'err'));
+  if (u) loadFromUrl(u).then(() => { if (state.tab === 'data' && state.cams.length && $('mcap-panel').hidden) setTab('preview'); }).catch((e) => status('⚠ ' + e.message, 'err'));
 });
 $('url-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') $('btn-url').click(); });
 $('btn-apply').addEventListener('click', () => applyCalibration({ keepNudges: false, refit: true }));
@@ -3364,7 +3381,6 @@ async function loadDemo({ sequence = false } = {}) {
   selectCam(2);
   $('busy').hidden = true;
 }
-$('btn-demo-seq').addEventListener('click', (e) => { e.preventDefault(); openDemo('seq'); });
 
 // ---- demos: synthetic ones (rendered in the browser) and excerpts of open driving datasets
 // (examples/datasets/<dir>: calibration.json with frames + images; built by tools/datasets/)
@@ -3388,6 +3404,13 @@ function renderDemoMenu() {
   el.innerHTML = html;
 }
 renderDemoMenu();
+function renderDemoCards() {
+  $('demo-cards').innerHTML = DEMOS.map((d) => `<button class="demo-card" data-demo="${d.id}">`
+    + `<img src="img/demos/${d.id}.jpg" alt="" loading="lazy">`
+    + `<span class="dc-body"><b>${esc(d.title)}</b><small>${esc(d.sub)}</small>`
+    + `<span class="dc-tag ${d.dir ? 'real' : 'synth'}">${d.dir ? `open dataset · ${esc(d.license)}` : 'synthetic · rendered in your browser'}</span></span></button>`).join('');
+}
+renderDemoCards();
 function toggleDemoMenu(open = $('demo-list').hidden) {
   $('demo-list').hidden = !open;
   $('btn-demo').setAttribute('aria-expanded', String(open));
@@ -3397,7 +3420,7 @@ $('demo-list').addEventListener('click', (e) => {
   const b = e.target.closest('[data-demo]');
   if (!b) return;
   toggleDemoMenu(false);
-  openDemo(b.dataset.demo);
+  openDemoAndLook(b.dataset.demo);
 });
 document.addEventListener('click', (e) => { if (!e.target.closest('#demo-menu')) toggleDemoMenu(false); });
 document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !$('demo-list').hidden) toggleDemoMenu(false); });
@@ -3428,6 +3451,164 @@ async function loadDemoById(id) {
     fitViews(); fitImageView();
     status(`Loaded ${d.title} (${d.license})`, 'ok');
   } catch (e) { status('⚠ ' + e.message, 'err'); } finally { $('busy').hidden = true; }
+}
+
+// ---------------------------------------------------------------- Data tab (home page)
+async function openDemoAndLook(id) {
+  await openDemo(id);
+  if (state.tab === 'data') setTab('preview');
+}
+function renderHomeLoaded() {
+  const el = $('home-loaded'), n = state.cams.length;
+  el.hidden = !n;
+  if (!n) return;
+  const imgs = state.cams.filter((c) => c.imageKey).length;
+  el.innerHTML = `<span>✓ In use: <b>${n}</b> camera${n > 1 ? 's' : ''}${multiFrame() ? `, <b>${state.frames.length}</b> frames` : ''}`
+    + ` · ${imgs === n ? 'all with an image' : `${imgs} of ${n} with an image`}</span><button class="primary" data-go="preview">Open Preview →</button>`;
+}
+$('home').addEventListener('click', (e) => {
+  const go = e.target.closest('[data-go]'), demo = e.target.closest('[data-demo]');
+  if (go) { e.preventDefault(); if (go.dataset.go === 'data') $('load-sec').scrollIntoView({ behavior: 'smooth' }); else setTab(go.dataset.go); }
+  else if (demo) { e.preventDefault(); openDemoAndLook(demo.dataset.demo); }
+});
+$('home-load').addEventListener('click', () => $('load-sec').scrollIntoView({ behavior: 'smooth' }));
+$('home-help').addEventListener('click', (e) => { e.preventDefault(); $('help').showModal(); });
+const MCAP_SAMPLE = 'examples/datasets/nuscenes-boston/nuscenes-boston.mcap';
+$('mcap-sample').addEventListener('click', async (e) => {
+  e.preventDefault();
+  try { status('Fetching the sample recording…'); openMcapPanel(await fetchBlob(MCAP_SAMPLE), 'nuscenes-boston.mcap'); } catch (err) { status('⚠ ' + err.message, 'err'); }
+});
+
+// ---- MCAP recordings: pick camera topics, calibration topics, tf frames and moments
+let mcap = null; // { mod, R, ins, name, size, o: options }
+async function openMcapPanel(blob, name) {
+  track('load_data', { source: 'mcap' });
+  if (state.tab !== 'data') setTab('data');
+  const el = $('mcap-panel');
+  el.hidden = false;
+  el.innerHTML = `<p class="mc-busy">Reading the index of <b>${esc(name)}</b>…</p>`;
+  requestAnimationFrame(() => el.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+  try {
+    const mod = await import('./mcap.js');
+    const R = await mod.openMcap(blob);
+    const ins = await mod.inspectMcap(R);
+    const used = ins.cams.filter((c) => c.use);
+    const [a, b] = mod.cameraSpan(R, used.length ? used : ins.cams);
+    const counts = used.map((c) => c.count).filter((x) => x != null);
+    const maxN = counts.length ? Math.min(...counts) : 50;
+    mcap = {
+      mod, R, ins, name, size: blob.size, t0: a, dur: Math.max(0, (b - a) / 1e9),
+      o: { rig: ins.rig, world: ins.world, ground: ins.ground ?? 0, groundFrom: ins.ground != null, axes: 'opencv', count: ins.world ? Math.min(6, maxN) : 1, from: 0, to: Math.max(0, (b - a) / 1e9) },
+    };
+    status(`${name}: pick the topics, then Load`, 'ok');
+    renderMcapPanel();
+  } catch (e) {
+    el.innerHTML = `<p class="msg err">✗ ${esc(name)}: ${esc(e.message)}</p>`;
+    status('⚠ ' + e.message, 'err');
+  }
+}
+const fmtBytes = (n) => (n > 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n > 1e6 ? `${(n / 1e6).toFixed(1)} MB` : `${Math.round(n / 1e3)} kB`);
+function mcapCamStatus(c) {
+  const { ins, o } = mcap;
+  if (!c.use) return '';
+  if (c.info == null) return '<span class="bad">no camera_info topic</span>';
+  if (!c.frameId) return '<span class="bad">no frame_id</span>';
+  if (!o.rig || !ins.tf.connected(o.rig, c.frameId)) return `<span class="bad">${esc(c.frameId)} is not linked to ${esc(o.rig || 'a rig frame')} in /tf</span>`;
+  return `<span class="ok">✓ ${esc(c.frameId)}</span>`;
+}
+function renderMcapPanel() {
+  const { ins, R, o, name, size, dur } = mcap, el = $('mcap-panel');
+  const opt = (v, label, sel) => `<option value="${esc(v)}"${sel ? ' selected' : ''}>${esc(label)}</option>`;
+  const infoOpts = (c) => opt('', '— none —', c.info == null) + ins.infos.map((i) => opt(i.id, i.topic, i.id === c.info)).join('');
+  const rows = ins.cams.map((c, k) => `<tr data-k="${k}" class="${c.use ? '' : 'off'}">
+      <td><input type="checkbox" class="mc-use" ${c.use ? 'checked' : ''} aria-label="Use ${esc(c.topic)}"></td>
+      <td><code>${esc(c.topic)}</code><small>${esc(c.schema)}${c.count != null ? ` · ${c.count} msgs` : ''}</small></td>
+      <td><input class="mc-name" value="${esc(c.name)}" size="10" aria-label="Camera name"></td>
+      <td><select class="mc-info">${infoOpts(c)}</select></td>
+      <td class="mc-st">${mcapCamStatus(c)}</td></tr>`).join('');
+  const frameOpts = (cur, none) => (none ? opt('', none, !cur) : '') + ins.frames.map((f) => opt(f, f, f === cur)).join('');
+  const usable = ins.cams.filter((c) => c.use && c.info != null && c.frameId && o.rig && ins.tf.connected(o.rig, c.frameId));
+  const n = Math.max(1, Math.round(o.count) || 1);
+  el.innerHTML = `
+    <div class="mc-head"><div><h3>${esc(name)}</h3><span class="hint">${fmtBytes(size)} · ${dur.toFixed(1)} s · ${R.channels.size} topics · ${R.indexed ? 'indexed: only the needed parts are read' : 'no index: read from start to end'}</span></div>
+      <button class="x" id="mc-close" title="Close">✕</button></div>
+    ${ins.errors.length ? `<p class="msg err">${ins.errors.map(esc).join('<br>')}</p>` : ''}
+    ${!ins.cams.length ? '<p class="msg err">No image topics (sensor_msgs/Image, CompressedImage, foxglove RawImage / CompressedImage) in this recording.</p>' : `
+    <h4>1 · Cameras <span class="hint">image topic → camera; intrinsics from its calibration topic</span></h4>
+    <div class="mc-scroll"><table class="mc-cams"><thead><tr><th></th><th>Image topic</th><th>Name</th><th>Calibration topic</th><th>Mounted at (tf frame)</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <div class="mc-grid">
+      <div>
+        <h4>2 · Poses <span class="hint">from /tf and /tf_static</span></h4>
+        ${ins.frames.length ? `
+        <label title="The frame the cameras are mounted on, e.g. base_link. Camera extrinsics are relative to it.">Vehicle (rig) frame <select id="mc-rig">${frameOpts(o.rig)}</select></label>
+        <label title="The odometry frame the vehicle moves in (map, odom). Without one, every frame gets the same vehicle pose.">Odometry frame <select id="mc-world">${frameOpts(o.world, 'none: the vehicle stands still')}</select></label>
+        <label title="Height of the road surface in the rig frame: base_footprint is on the ground by convention; base_link is often at the rear axle.">Ground height in the rig frame (m) <input id="mc-ground" type="number" step="0.01" value="${+o.ground.toFixed(3)}"></label>
+        <p class="hint">${o.groundFrom ? 'From the base_footprint frame (on the ground by convention).' : 'No base_footprint frame: enter the height of the road in the rig frame (negative if the rig frame is above the road).'}</p>
+        <label title="How the image frame_id's axes point. REP 103 optical frames (…_optical) look along +z.">Camera frame axes <select id="mc-axes">${opt('opencv', 'optical: z forward (REP 103)', o.axes === 'opencv')}${opt('ros', 'body: x forward, z up', o.axes === 'ros')}</select></label>`
+        : '<p class="msg err">No /tf or /tf_static in this recording: the camera mounts are unknown. Export the images and load them with a calibration JSON instead.</p>'}
+      </div>
+      <div>
+        <h4>3 · Moments <span class="hint">spread evenly; each camera's nearest image</span></h4>
+        <label>Frames <input id="mc-count" type="number" min="1" max="50" step="1" value="${n}"></label>
+        <label>From (s) <input id="mc-from" type="number" min="0" step="0.1" value="${+o.from.toFixed(2)}"></label>
+        <label>To (s) <input id="mc-to" type="number" min="0" step="0.1" value="${+o.to.toFixed(2)}"></label>
+        <p class="hint">Camera images cover 0 – ${dur.toFixed(1)} s.${o.world ? ' Each frame gets the vehicle pose at its images\' timestamps.' : ' Pick an odometry frame to load several moments of a drive.'}</p>
+      </div>
+    </div>
+    <div class="row mc-actions"><button id="mc-load" class="primary" ${usable.length ? '' : 'disabled'}>Load ${usable.length} camera${usable.length === 1 ? '' : 's'} × ${n} frame${n === 1 ? '' : 's'}</button><span id="mc-msg" class="hint"></span></div>`}
+    <details class="mc-all"><summary>All topics (${ins.chans.length})</summary><table>${ins.chans.map((c) => `<tr><td><code>${esc(c.topic)}</code></td><td>${esc(c.schema)}</td><td>${esc(c.encoding)}</td><td>${c.count ?? ''}</td><td>${c.kind ? esc({ image: 'camera', info: 'calibration', tf: 'transforms' }[c.kind]) : ''}</td></tr>`).join('')}</table></details>`;
+  const q = (id) => el.querySelector('#' + id);
+  q('mc-close').onclick = () => { el.hidden = true; mcap = null; };
+  el.querySelectorAll('tr[data-k]').forEach((tr) => {
+    const c = ins.cams[+tr.dataset.k];
+    tr.querySelector('.mc-use').onchange = (e) => { c.use = e.target.checked; renderMcapPanel(); };
+    tr.querySelector('.mc-name').onchange = (e) => { c.name = e.target.value.trim().replace(/[^\w.-]+/g, '_') || c.name; e.target.value = c.name; };
+    tr.querySelector('.mc-info').onchange = (e) => { c.info = e.target.value === '' ? null : +e.target.value; renderMcapPanel(); };
+  });
+  if (q('mc-rig')) q('mc-rig').onchange = (e) => {
+    o.rig = e.target.value; o.world = mcap.mod.pickWorld(ins.tf, o.rig);
+    const g = mcap.mod.groundGuess(ins.tf, o.rig); o.groundFrom = g != null; if (g != null) o.ground = g;
+    renderMcapPanel();
+  };
+  if (q('mc-world')) q('mc-world').onchange = (e) => { o.world = e.target.value; if (!o.world) o.count = 1; renderMcapPanel(); };
+  if (q('mc-ground')) q('mc-ground').onchange = (e) => { o.ground = +e.target.value || 0; o.groundFrom = false; };
+  if (q('mc-axes')) q('mc-axes').onchange = (e) => { o.axes = e.target.value; };
+  for (const k of ['count', 'from', 'to']) if (q('mc-' + k)) q('mc-' + k).onchange = (e) => { o[k] = Math.max(0, +e.target.value || 0); if (k === 'count') o.count = Math.min(50, Math.max(1, Math.round(o.count))); renderMcapPanel(); };
+  if (q('mc-load')) q('mc-load').onclick = loadMcapSelection;
+}
+async function rgbaToJpeg({ width, height, rgba }) {
+  const cv = document.createElement('canvas');
+  cv.width = width; cv.height = height;
+  cv.getContext('2d').putImageData(new ImageData(rgba, width, height), 0, 0);
+  return new Promise((res) => cv.toBlob(res, 'image/jpeg', 0.92));
+}
+async function loadMcapSelection() {
+  const { mod, R, ins, o, name, t0 } = mcap, msg = $('mc-msg'), btn = $('mc-load');
+  const cams = ins.cams.filter((c) => c.use && c.info != null && c.frameId && ins.tf.connected(o.rig, c.frameId));
+  const names = new Set(cams.map((c) => c.name));
+  if (names.size < cams.length) { msg.textContent = 'Two cameras have the same name: rename one.'; return; }
+  btn.disabled = true;
+  try {
+    const from = t0 + Math.min(o.from, o.to) * 1e9, to = t0 + Math.max(o.from, o.to) * 1e9;
+    const out = await mod.extractRig(R, ins, { cams, rig: o.rig, world: o.world, ground: o.ground, axes: o.axes, count: o.count, from, to, fileName: name },
+      (p) => { msg.textContent = `Reading the recording… ${Math.round(p * 100)} %`; });
+    msg.textContent = 'Decoding images…';
+    const items = [{ name: 'calibration.json', blob: new Blob([JSON.stringify(out.calibration, null, 2)], { type: 'application/json' }) }];
+    for (const f of out.files) items.push({ name: f.name, blob: f.image.mime ? new Blob([f.image.bytes], { type: f.image.mime }) : await rgbaToJpeg(f.image) });
+    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
+    state.activeCam = 0; state.pendingLocked = null;
+    $('demo-note').hidden = true;
+    await loadItems(items, { source: 'mcap_topics' });
+    resetHistory(); saveLines();
+    fitViews(); fitImageView();
+    const nf = out.calibration.frames?.length || 1;
+    status(`Loaded ${out.calibration.cameras.length} cameras × ${nf} frame(s) from ${name}` + (out.warnings.length ? ' · ⚠ ' + out.warnings.join(' · ') : ''), out.warnings.length ? 'warn' : 'ok');
+    msg.textContent = `Loaded ${out.calibration.cameras.length} cameras × ${nf} frame(s).` + (out.warnings.length ? ' ⚠ ' + out.warnings.join(' · ') : '');
+    if (state.cams.length) setTab('preview');
+  } catch (e) {
+    msg.innerHTML = `<span class="bad">✗ ${esc(e.message)}</span>`;
+    status('⚠ ' + e.message, 'err');
+  } finally { btn.disabled = false; }
 }
 
 // ---------------------------------------------------------------- startup
