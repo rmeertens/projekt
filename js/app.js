@@ -7,7 +7,7 @@ import {
 import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
-import { createGroundMaterial, updateGroundMaterial } from './ground.js';
+import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
 
@@ -27,6 +27,7 @@ const state = {
   frame: 0, // current frame
   cmpFrame: -1, // frame compared with the current one in the preview (-1: none)
   cmpCalib: false, // preview compares the initial calibration (no adjustments) with the adjusted one
+  allFrames: false, // preview projects every frame of the sequence at once (a baked mosaic)
   selectedLabel: null,
   selectedLine: null,
   multiSel: new Set(), // several lines selected with the Select tool's box
@@ -155,6 +156,7 @@ function render() {
   if (overlay.width !== Math.round(W * dpr) || overlay.height !== Math.round(H * dpr)) {
     overlay.width = Math.round(W * dpr); overlay.height = Math.round(H * dpr);
   }
+  if (bakeDirty && allFramesOn()) { bakeDirty = false; bakeAllFrames(); }
   renderer.setScissorTest(true);
   renderer.setScissor(0, 0, W, H); renderer.setViewport(0, 0, W, H); renderer.clear();
   const rects = paneRects();
@@ -189,6 +191,7 @@ function sceneBounds() {
 }
 
 function rebuildGround() {
+  bakeDirty = true;
   const { cx, cy, ext } = sceneBounds();
   const g = state.settings.groundZ;
   ground.geometry.dispose();
@@ -313,9 +316,76 @@ function groundInstances() {
   return [...a.slice(0, half), ...b.slice(0, half)];
 }
 const cmpFrames = () => state.cmpFrame >= 0 && state.cmpFrame !== state.frame && state.cmpFrame < state.frames.length;
-const comparing = () => cmpFrames() || state.cmpCalib;
+const comparing = () => !allFramesOn() && (cmpFrames() || state.cmpCalib);
+const allFramesOn = () => state.allFrames && multiFrame() && canBake();
+
+// ---- all frames at once: every shown camera in every frame of the sequence projected together.
+// That is more images than one shader pass takes (MAX_INST), so passes of MAX_INST instances add
+// (Σ colour·weight, Σ weight) into a half-float render target over the ground area, and the ground
+// shows Σ colour·weight / Σ weight. Rebaked before the next render whenever something changes.
+const bakeScene = new THREE.Scene();
+const bakeMesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1));
+bakeScene.add(bakeMesh);
+const bakeCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 1000);
+let bakeRT = null, bakeMat = null, mosaicMat = null, bakeDirty = true, bakeInfo = null;
+const canBake = () => renderer.capabilities.isWebGL2 && (renderer.extensions.has('EXT_color_buffer_float') || renderer.extensions.has('EXT_color_buffer_half_float'));
+const frameColor = (k, n) => '#' + new THREE.Color().setHSL((k / Math.max(1, n)) * 0.8, 0.85, 0.6).getHexString();
+function allFrameInstances() {
+  const tint = state.settings.blend === 'tinted', n = state.frames.length;
+  const out = [];
+  for (const c of state.cams) {
+    if (!c.visible) continue;
+    for (let k = 0; k < n; k++) {
+      const key = c.frameKeys?.[k], texture = key ? textureFor(key) : null;
+      if (texture) out.push({ cam: camAt(c, k), texture, color: tint ? frameColor(k, n) : c.color, visible: true, frame: k });
+    }
+  }
+  return out;
+}
+function bakeAllFrames() {
+  const t0 = performance.now();
+  const { cx, cy, ext } = sceneBounds();
+  const g = state.settings.groundZ;
+  const side = Math.min(3072, renderer.capabilities.maxTextureSize, Math.max(256, Math.ceil(ext / 0.01))); // ≥ 1 cm per texel
+  if (!bakeRT || bakeRT.width !== side) {
+    bakeRT?.dispose();
+    bakeRT = new THREE.WebGLRenderTarget(side, side, { type: THREE.HalfFloatType, format: THREE.RGBAFormat, minFilter: THREE.LinearFilter, magFilter: THREE.LinearFilter, depthBuffer: false, generateMipmaps: false });
+    if (mosaicMat) mosaicMat.uniforms.uAcc.value = bakeRT.texture;
+  }
+  bakeMat ||= createGroundMaterial(MAX_INST, { accum: true });
+  bakeMesh.material = bakeMat;
+  bakeMesh.scale.set(ext, ext, 1); bakeMesh.position.set(cx, cy, g);
+  Object.assign(bakeCam, { left: -ext / 2, right: ext / 2, top: ext / 2, bottom: -ext / 2 });
+  bakeCam.position.set(cx, cy, g + 100); bakeCam.up.set(0, 1, 0); bakeCam.lookAt(cx, cy, g);
+  bakeCam.updateProjectionMatrix(); bakeCam.updateMatrixWorld();
+  const inst = allFrameInstances();
+  const autoClear = renderer.autoClear, clear = renderer.getClearColor(new THREE.Color()), clearA = renderer.getClearAlpha();
+  renderer.setRenderTarget(bakeRT);
+  renderer.setClearColor(0x000000, 0); renderer.clear();
+  renderer.autoClear = false;
+  for (let i = 0; i < inst.length; i += MAX_INST) {
+    const chunk = inst.slice(i, i + MAX_INST);
+    while (chunk.length < MAX_INST) chunk.push({ ...inst[0], visible: false }); // unused slots: off
+    updateGroundMaterial(bakeMat, chunk, { ...state.settings, blend: state.settings.blend === 'tinted' ? 'tinted' : 'average', groups: false });
+    renderer.render(bakeScene, bakeCam);
+  }
+  renderer.autoClear = autoClear;
+  renderer.setRenderTarget(null);
+  renderer.setClearColor(clear, clearA);
+  mosaicMat.uniforms.uRect.value.set(cx - ext / 2, cy - ext / 2, ext, ext);
+  bakeInfo = { images: inst.length, passes: Math.ceil(inst.length / MAX_INST), side, cm: (ext / side) * 100, ms: performance.now() - t0 };
+  updateBlendUI();
+}
 
 function refreshMaterial() {
+  if (allFramesOn()) {
+    mosaicMat ||= createMosaicMaterial(null);
+    ground.material = mosaicMat;
+    bakeDirty = true;
+    requestRender();
+    return;
+  }
+  ground.material = groundMat;
   const inst = groundInstances();
   const n = Math.min(inst.length, comparing() ? MAX_INST : MAX_CAMS);
   const needed = n === 0 ? 'basic' : `shader${n}`;
@@ -739,7 +809,11 @@ function renderFrameUI() {
     cmp.innerHTML = `<option value="-1">—</option><option value="calib" ${state.cmpCalib ? 'selected' : ''}>initial calibration</option>`
       + (on ? `<optgroup label="another frame">${state.frames.map((f, i) => (i === state.frame ? '' : `<option value="${i}" ${i === state.cmpFrame && !state.cmpCalib ? 'selected' : ''}>frame ${esc(f.name)}</option>`)).join('')}</optgroup>` : '');
     $('frame-cmp').hidden = !state.cams.length;
+    cmp.disabled = allFramesOn();
   }
+  const af = $('set-all-frames');
+  if (af) { af.checked = allFramesOn(); af.disabled = !canBake(); $('all-frames').hidden = !on; }
+  $('preview-bar')?.classList.toggle('allframes', allFramesOn());
   $('preview-bar')?.classList.toggle('cmp', comparing());
 }
 for (const el of document.querySelectorAll('.frame-nav')) {
@@ -747,6 +821,12 @@ for (const el of document.querySelectorAll('.frame-nav')) {
   el.querySelector('.fn-next').addEventListener('click', () => setFrame(state.frame + 1));
   el.querySelector('select').addEventListener('change', (e) => { setFrame(+e.target.value); e.target.blur(); });
 }
+$('set-all-frames')?.addEventListener('change', (e) => {
+  state.allFrames = e.target.checked;
+  if (state.allFrames) track('all_frames');
+  refreshMaterial(); renderFrameUI(); updateBlendUI(); requestRender();
+  e.target.blur();
+});
 // "Compare": nothing, the initial calibration, or another frame of the sequence
 $('set-cmp-frame')?.addEventListener('change', (e) => {
   const v = e.target.value, calib = v === 'calib', k = calib ? -1 : +v;
@@ -1001,6 +1081,8 @@ function updateCamAll() {
 }
 $('cam-all').addEventListener('change', (e) => setVisible(() => e.target.checked));
 
+// the only camera shown
+const solo = (c) => c.visible && state.cams.length > 1 && state.cams.every((x) => x === c || !x.visible);
 function renderCamList() {
   queueMicrotask(renderCalInfo);
   const el = $('cam-list');
@@ -1017,6 +1099,7 @@ function renderCamList() {
         <span class="sw" style="background:${c.color}"></span>
         <span class="nm" title="${esc(cam.name)}">${esc(cam.name)}</span>
         <span class="st"></span>
+        <button class="solo ${solo(c) ? 'on' : ''}" title="${solo(c) ? 'Only this camera is shown. Click to show all cameras again.' : 'Show only this camera (hide the others)'}">${solo(c) ? 'all' : 'only'}</button>
         <button class="lock ${c.locked ? 'on' : ''}" title="${c.locked ? 'Locked: auto-calibration and sliders leave this camera alone. Click to unlock.' : 'Lock this camera: auto-calibration will not move it and it becomes a reference'}">${c.locked ? '🔒' : '🔓'}</button>
         <button class="tog">${c.open ? '▴' : 'Adjust'}</button>
       </div>`;
@@ -1026,6 +1109,7 @@ function renderCamList() {
       if (e.altKey) { e.preventDefault(); setVisible((x) => x === c); return; }
       setVisible((x) => (x === c ? e.target.checked : x.visible));
     });
+    head.querySelector('.solo').addEventListener('click', () => setVisible(solo(c) ? () => true : (x) => x === c));
     head.querySelector('.tog').addEventListener('click', () => { c.open = !c.open; renderCamList(); });
     head.querySelector('.lock').addEventListener('click', () => toggleLock(c));
     head.querySelector('.nm').addEventListener('click', () => selectCam(i));
@@ -2657,7 +2741,11 @@ function updateBlendUI() {
   bar.classList.toggle('fade', m === 'fade');
   bar.classList.toggle('checker', m === 'checker');
   $('blend-hint').textContent = BLEND_HINTS[m] || '';
-  if (state.cmpCalib && !cmpFrames()) {
+  if (allFramesOn()) {
+    const n = state.frames.length;
+    $('blend-hint').textContent = (`All ${n} frames at once${bakeInfo ? ` (${bakeInfo.images} images, ${bakeInfo.cm.toFixed(1)} cm per texel)` : ''}: with a good calibration and odometry the paint of every frame lands on the same spot and stays sharp; blurred or doubled paint shows where they disagree. `)
+      + (m === 'tinted' ? 'Tinted: one colour per frame (red → purple), so you see which frames disagree.' : m === 'average' ? 'Try Tinted to colour each frame.' : 'This view only averages (or tints per frame with Tinted).');
+  } else if (state.cmpCalib && !cmpFrames()) {
     const moved = state.cams.filter((c) => c.visible && isNudged(c.cam)).map((c) => c.cam.name);
     $('blend-hint').textContent = (m === 'fade' ? 'Slide from the initial calibration (A, as loaded) to the adjusted one (B), all shown cameras: paint that is doubled in A and comes together in B is what the adjustment fixed.'
       : m === 'difference' ? 'Initial vs adjusted calibration: red only with the initial one, cyan only with the adjusted one, grey where they agree.'
@@ -3136,7 +3224,7 @@ async function loadDemo({ sequence = false } = {}) {
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
   const demo = await buildDemo({ sequence });
-  state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false;
+  state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
   state.images.clear();
   state.assign = {};
   for (const [name, canvas] of Object.entries(demo.images)) state.images.set(name, { name, source: canvas, width: canvas.width, height: canvas.height });
@@ -3208,7 +3296,7 @@ async function loadDemoById(id) {
     + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
   $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
   try {
-    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false;
+    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     await loadFromUrl(`examples/datasets/${d.dir}/calibration.json`);
     applySettings({ blend: 'average', ...d.settings });

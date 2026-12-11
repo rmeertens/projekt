@@ -298,6 +298,10 @@ p.warn { color: var(--warn); font-size: 12px; }
 .view-tools label { display: inline-flex; gap: 4px; align-items: center; white-space: nowrap; }
 .view-tools label input[type=checkbox] { width: auto; margin: 0; }
 .view-tools [hidden] { display: none; }
+.cam-head .solo { padding: 1px 6px; background: transparent; border-color: var(--line, #2a3140); color: var(--muted); }
+.cam-head .solo:hover { color: inherit; }
+.cam-head .solo.on { background: #12324a; border-color: #2f6f99; color: #9fd8ff; }
+#preview-bar.allframes #frame-cmp { opacity: .45; }
 .cam-head .lock { padding: 1px 5px; background: transparent; border-color: transparent; opacity: .55; }
 .cam-head .lock.on { opacity: 1; background: #3a3014; border-color: #6d5a22; }
 .cam.locked { border-color: #6d5a22; }

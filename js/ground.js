@@ -19,9 +19,9 @@ void main() {
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
-function fragSource(N) {
+function fragSource(N, accum = false) {
   let s = /* glsl */ `
-precision highp float;
+precision highp float;${accum ? '\n#define ACCUM' : ''}
 varying vec3 vWorld;
 #define N ${N}
 uniform mat4 uW2C[N];
@@ -128,6 +128,14 @@ void main() {
   s += /* glsl */ `
   float sw = 0.0; int nValid = 0;
   for (int i = 0; i < N; i++) { sw += wt[i]; if (wt[i] > 0.0) nValid++; }
+#ifdef ACCUM
+  // accumulation pass (several passes add up into a float target): weighted colour sum and
+  // weight sum; average, or tinted with each instance's colour (uMode 1)
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < N; i++) acc += (uMode == 1 ? lum(c[i].rgb) * uCol[i] * 1.25 : c[i].rgb) * wt[i];
+  gl_FragColor = vec4(acc, sw);
+  return;
+#endif
   if (nValid == 0) { gl_FragColor = vec4(uBg, 1.0); return; }
   vec3 col = vec3(0.0);
   if (uMode == 0) {
@@ -179,7 +187,8 @@ void main() {
 const placeholder = new THREE.DataTexture(new Uint8Array([40, 40, 40, 255]), 1, 1);
 placeholder.needsUpdate = true;
 
-export function createGroundMaterial(N) {
+// accum: a pass that adds (Σ colour·weight, Σ weight) into a float render target
+export function createGroundMaterial(N, { accum = false } = {}) {
   if (N === 0) return new THREE.MeshBasicMaterial({ color: 0x1b1f27 });
   const uniforms = {
     uW2C: { value: Array.from({ length: N }, () => new THREE.Matrix4()) },
@@ -204,7 +213,32 @@ export function createGroundMaterial(N) {
     uBg: { value: new THREE.Vector3(0.105, 0.12, 0.15) },
   };
   for (let i = 0; i < N; i++) uniforms[`uTex${i}`] = { value: placeholder };
-  return new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: fragSource(N) });
+  const mat = new THREE.ShaderMaterial({ uniforms, vertexShader: VERT, fragmentShader: fragSource(N, accum) });
+  if (accum) Object.assign(mat, {
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor,
+    blendSrcAlpha: THREE.OneFactor, blendDstAlpha: THREE.OneFactor, depthTest: false, depthWrite: false,
+  });
+  return mat;
+}
+
+// shows an accumulated ground mosaic (see accum above): colour = Σ colour·weight / Σ weight.
+// uRect: the ground area the mosaic covers (x0, y0, width, height in metres)
+export function createMosaicMaterial(texture) {
+  return new THREE.ShaderMaterial({
+    uniforms: { uAcc: { value: texture }, uRect: { value: new THREE.Vector4(0, 0, 1, 1) }, uBg: { value: new THREE.Vector3(0.105, 0.12, 0.15) } },
+    vertexShader: VERT,
+    fragmentShader: /* glsl */ `
+precision highp float;
+varying vec3 vWorld;
+uniform sampler2D uAcc;
+uniform vec4 uRect;
+uniform vec3 uBg;
+void main() {
+  vec2 uv = (vWorld.xy - uRect.xy) / uRect.zw;
+  vec4 a = texture2D(uAcc, clamp(uv, 0.0, 1.0));
+  gl_FragColor = a.a > 1e-3 && uv == clamp(uv, 0.0, 1.0) ? vec4(a.rgb / a.a, 1.0) : vec4(uBg, 1.0);
+}`,
+  });
 }
 
 const hexToVec = (hex) => {
