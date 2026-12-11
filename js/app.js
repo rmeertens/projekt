@@ -10,6 +10,7 @@ import { autoCalibrate, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
+import { matchGroundPoints } from './points.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
 
@@ -44,7 +45,7 @@ const state = {
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, groundMode: 'auto', up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, farD: 10, layout: 'split',
-    imgMode: 'raw', rectFov: 160, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
+    imgMode: 'raw', rectFov: 160, matchTol: 0.4, alignPoints: false, maxPoints: 150, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
   tab: 'preview',
@@ -508,6 +509,17 @@ function segRange({ line, seg }) {
   const C = camAt(c, frameIdx(line)).C;
   return Math.hypot((seg[0][0] + seg[1][0]) / 2 - C[0], (seg[0][1] + seg[1][1]) / 2 - C[1]);
 }
+// a ground point against another point (distance) or against a line (distance to it)
+function comparePoint(A, B) {
+  const [P, O] = A.line.pt ? [A, B] : [B, A], p = P.seg[0];
+  let d;
+  if (O.line.pt) d = Math.hypot(O.seg[0][0] - p[0], O.seg[0][1] - p[1]);
+  else {
+    const [a, b] = O.seg, dx = b[0] - a[0], dy = b[1] - a[1], L = Math.hypot(dx, dy) || 1;
+    d = Math.abs(dx * (p[1] - a[1]) - dy * (p[0] - a[0])) / L;
+  }
+  return { point: true, angle: null, meanDist: d, maxDist: d };
+}
 function computeResults() {
   const s = state.settings;
   const out = [];
@@ -518,10 +530,10 @@ function computeResults() {
     for (let i = 0; i < segs.length; i++) for (let j = i + 1; j < segs.length; j++) {
       const A = segs[i], B = segs[j];
       let m = null;
-      if (A.seg && B.seg) m = compareSegments(A.seg, B.seg);
+      if (A.seg && B.seg) m = A.line.pt || B.line.pt ? comparePoint(A, B) : compareSegments(A.seg, B.seg);
       // the offset tolerance grows with the lines' distance from their cameras (farD)
       const tol = m ? s.thrDist * pairScale(segRange(A), segRange(B), s.farD) : s.thrDist;
-      const pass = m ? m.angle <= s.thrAngle && m.maxDist <= tol : null;
+      const pass = m ? (m.point || m.angle <= s.thrAngle) && m.maxDist <= tol : null;
       pairs.push({ a: lineTag(A.line), b: lineTag(B.line), ca: A.line.camera, cb: B.line.camera, m, pass, tol, noGround: !A.seg || !B.seg });
     }
     const status = pairs.length === 0 ? 'single' : pairs.some((p) => p.pass === false) ? 'fail' : pairs.some((p) => p.pass === null) ? 'na' : 'pass';
@@ -611,6 +623,12 @@ function drawOverlay(rects, dpr) {
       const s = projSeg(A, B, cam, r);
       if (!s) continue;
       const sel = state.selectedLabel === l.label, other = !inCurFrame(l); // other frames: thinner
+      if (l.pt) { // a ground point: a dot (labelled only when selected: there are many)
+        ctx.beginPath(); ctx.arc(s[0][0], s[0][1], sel ? 5.5 : other || pv ? 2.6 : 3.4, 0, Math.PI * 2);
+        ctx.fillStyle = c.color; ctx.fill(); ctx.lineWidth = 1.2; ctx.strokeStyle = '#000c'; ctx.stroke();
+        if (sel && !labelPos[l.label]) labelPos[l.label] = s[0];
+        continue;
+      }
       // thin in the Preview, so the paint edge under the line stays visible
       ctx.strokeStyle = '#000a'; ctx.lineWidth = sel ? 6 : other || pv ? 3.2 : 4.5; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
@@ -1090,6 +1108,7 @@ function setLines(lines) {
   state.lines = lines.filter((l) => l && l.camera != null && l.a && l.b).map((l) => ({
     camera: String(l.camera), label: String(l.label ?? 'L1'), a: [+l.a[0], +l.a[1]], b: [+l.b[0], +l.b[1]],
     ...(l.frame != null && l.frame !== '' ? { frame: String(l.frame) } : {}),
+    ...(l.pt ? { pt: true } : {}), // a ground point (a = b), see proposePoints
   }));
   resetHistory();
   saveLines();
@@ -1578,6 +1597,15 @@ function drawImageInner() {
     if (!oc) continue;
     const seg = groundSeg(l);
     if (!seg) continue;
+    if (l.pt) { // another camera's ground point: a dashed ring where it lands in this camera
+      const q = worldToPixel(v, seg[0]);
+      if (!q || !inImage(v, q, 0)) continue;
+      const s = toScr(q), sel = state.selectedLabel === l.label || state.hoverLine === l;
+      ctx.setLineDash([3, 3]); ctx.lineWidth = sel ? 2.4 : 1.6; ctx.strokeStyle = oc.color;
+      ctx.beginPath(); ctx.arc(s[0], s[1], sel ? 9 : 6.5, 0, Math.PI * 2); ctx.stroke(); ctx.setLineDash([]);
+      if (sel) tag(ctx, `${l.label} · ${lineTag(l)}`, s[0], s[1] + 18, oc.color, '#000a');
+      continue;
+    }
     const pts = sampleGroundInto(v, seg[0], seg[1], 48);
     if (!pts.some(Boolean)) continue;
     const sel = state.selectedLabel === l.label || state.hoverLine === l;
@@ -1618,6 +1646,15 @@ function drawImageInner() {
     const sel = state.selectedLine === l || state.multiSel.has(l), hov = state.hoverLine === l && !sel;
     const selLabel = state.selectedLabel === l.label;
     const doomed = hov && state.tool === 'erase';
+    if (l.pt) { // own ground point: a ring with a dot
+      const s = toScr(lv.A);
+      ctx.lineWidth = sel || hov ? 4.5 : 3.5; ctx.strokeStyle = doomed ? '#ff4d4d' : sel ? '#fff' : '#000c';
+      ctx.beginPath(); ctx.arc(s[0], s[1], sel ? 8 : 6, 0, Math.PI * 2); ctx.stroke();
+      ctx.lineWidth = sel || hov || selLabel ? 2.4 : 1.8; ctx.strokeStyle = c.color; ctx.stroke();
+      ctx.beginPath(); ctx.arc(s[0], s[1], 1.6, 0, Math.PI * 2); ctx.fillStyle = c.color; ctx.fill();
+      if (sel || hov || selLabel) tag(ctx, l.label, s[0], s[1] - 16, '#fff', '#000b');
+      continue;
+    }
     ctx.strokeStyle = doomed ? '#ff4d4d' : sel ? '#fff' : hov ? '#fffa' : '#000c'; ctx.lineWidth = doomed ? 8 : sel ? 6 : hov ? 6 : selLabel ? 4.5 : 4;
     polyline(ctx, lv.pts, v);
     ctx.strokeStyle = c.color; ctx.lineWidth = selLabel || sel || hov ? 2.8 : 2;
@@ -1675,7 +1712,7 @@ function hitTest(x, y) {
     for (const [end, p] of [['a', lv.A], ['b', lv.B]]) {
       // generous grab zone on the selected line, tight on the others (so new lines can
       // be started right next to them)
-      if (l !== state.selectedLine) continue; // only the selected line has handles
+      if (l !== state.selectedLine || l.pt) continue; // only the selected line has handles (a point has none)
       const s = toScr(p), d = Math.hypot(s[0] - x, s[1] - y), tol = 9;
       if (d < tol && (!best || d < best.d - (l === state.selectedLine ? 4 : 0))) best = { kind: 'end', line: l, end, d };
     }
@@ -1995,6 +2032,7 @@ function moveLine(line, a0, b0, dx, dy) {
 }
 // snap an image line to the nearest straight light/dark edge on the ground (this camera only)
 function snapLineInImage(c, line) {
+  if (line.pt) return false; // points are not snapped to edges
   const g = state.settings.groundZ;
   const A = pixelToGround(c.cam, line.a[0], line.a[1], g), B = pixelToGround(c.cam, line.b[0], line.b[1], g);
   const P = detection(c);
@@ -2033,6 +2071,7 @@ function placeLinePop() {
   const pop = $('line-pop'), l = state.selectedLine, c = activeEntry();
   const lv = l && c && isActiveSlot(l) && !drag ? lineInView(c, viewCam(c), l) : null;
   if (!lv) { pop.hidden = true; return; }
+  $('lp-snap').hidden = !!l.pt;
   // outside the line's bounding box (below, else above, else to the side), so it never
   // covers the line or the area right next to it
   // ...and outside the dashed lines it could be paired with, so they stay clickable
@@ -2185,6 +2224,7 @@ function suggestLabel() { state.autoLabel = nextLabel(); $('line-label').value =
 // cameras whose label this camera does not have yet, nearly parallel on the ground and
 // overlapping it; closest first ({label, d: mean distance in m, cams})
 function pairCandidates(line, { maxAng = 15, maxDist = 3 } = {}) {
+  if (line.pt) return [];
   const G = groundSeg(line);
   if (!G) return [];
   const [A, B] = G, len = Math.hypot(B[0] - A[0], B[1] - A[1]);
@@ -2418,8 +2458,48 @@ async function autoProposeLines() {
   onLinesChanged(true);
 }
 
+// ---- ground points: corners on the road (paint corners, dash ends, cracks, manholes) that two or
+// more cameras (or frames) see, matched by how the ground around them looks (js/points.js).
+// Stored like lines with a = b and pt: true, labelled 'pt 1', 'pt 2'…; replaced on every run.
+const PT_PREFIX = 'pt ';
+function proposePoints(tol) {
+  const usable = usableSlots();
+  const rasters = usable.map(({ c, k }) => detection(c, k)?.raster ?? null);
+  const groups = matchGroundPoints(rasters, { tol, maxGroups: state.settings.maxPoints });
+  state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX));
+  let n = 1;
+  for (const g of groups) {
+    const label = `${PT_PREFIX}${n}`, made = [];
+    for (const [ni, x, y] of g.pts) {
+      const { c, k } = usable[ni], cam = camAt(c, k);
+      const a = worldToPixel(cam, gp(cam, x, y));
+      if (!a || !inImage(cam, a, 1)) continue;
+      const px = a.map((v) => +v.toFixed(2));
+      made.push({ camera: cam.name, label, a: px, b: px.slice(), pt: true, ...(frameName(k) ? { frame: frameName(k) } : {}) });
+    }
+    if (made.length >= 2) { state.lines.push(...made); n++; }
+  }
+  return { groups: n - 1 };
+}
+async function autoProposePoints() {
+  track('find_points');
+  if (usableSlots().length < 2) { const m = 'Need at least two cameras (or frames) with images.'; status(m, 'err'); return autoMsg(m, 'err'); }
+  autoMsg('Detecting ground points…'); status('Detecting ground points in every camera…');
+  for (const b of ['btn-findpoints', 'btn-autopoints']) $(b).disabled = true;
+  await nextFrame(); await nextFrame();
+  const t0 = performance.now();
+  let r;
+  try { r = proposePoints(state.settings.matchTol); } finally { for (const b of ['btn-findpoints', 'btn-autopoints']) $(b).disabled = false; }
+  const ms = Math.round(performance.now() - t0);
+  autoMsg(r.groups ? `Found <b>${r.groups}</b> ground points seen by two or more cameras (or frames), added as <b>pt 1…${r.groups}</b> (${ms} ms). Auto-calibrate uses them together with the lines.`
+    : 'No ground point was matched between cameras: the overlaps may have no corners (paint corners, dash ends, cracks), or the calibration is too far off (raise the pairing distance).', r.groups ? 'ok' : 'err');
+  status(r.groups ? `Matched ${r.groups} ground points across cameras as pt 1…${r.groups} (${ms} ms). Erase (E) wrong ones, then Auto-calibrate in the Align tab.`
+    : 'No ground points matched between cameras.', r.groups ? 'ok' : 'warn');
+  onLinesChanged(true);
+}
+
 function clearAutoLines() {
-  state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
+  state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX) && !l.label.startsWith(PT_PREFIX));
   onLinesChanged(true);
   autoMsg('');
 }
@@ -2460,7 +2540,7 @@ function runAutoCalibrate() {
   calUndo = snapshot;
   renderCamList();
   $('btn-undo-cal').hidden = false;
-  autoMsg(`Misalignment (RMS over ${res.pairs} line pairs): <b>${(res.before * 100).toFixed(1)} cm → ${(res.after * 100).toFixed(1)} cm</b>.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
+  autoMsg(`Misalignment (RMS over ${res.pairs} pairs): <b>${(res.before * 100).toFixed(1)} cm → ${(res.after * 100).toFixed(1)} cm</b>.<br>${changesSince(snapshot)}${unlinkedNote(res)}`, 'ok');
 }
 
 // Propose lines and calibrate, a few rounds with a tighter match tolerance each time:
@@ -2483,7 +2563,8 @@ async function autoAlign() {
     for (let i = 0; i < tols.length; i++) {
       autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
       r = proposeLines(tols[i]);
-      if (r.groups === 0) break;
+      if (state.settings.alignPoints) { autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching ground points within ${Math.round(tols[i] * 100)} cm…`); await nextFrame(); r.points = proposePoints(tols[i]).groups; }
+      if (r.groups === 0 && !r.points) break;
       if (!state.cams.some((c) => !c.locked && c.visible)) break;
       const ri = calibrateOnce();
       if (!ri.ok) { if (!res) res = ri; break; }
@@ -2513,7 +2594,7 @@ async function autoAlign() {
   $('btn-undo-cal').hidden = false;
   const heldNote = held.size ? `<br><b>Not moved:</b> ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')}: the lines found would have turned ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Check ${held.size === 1 ? 'its' : 'their'} lines (or mark a few by hand) and use Auto-calibrate.` : '';
   autoMsg(`Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
-    + `${r.groups} auto line groups remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} line pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}`, 'ok');
+    + `${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}`, 'ok');
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
@@ -2526,10 +2607,12 @@ function undoAutoCalibrate() {
 $('btn-autolines').addEventListener('click', autoProposeLines);
 $('btn-clear-auto').addEventListener('click', clearAutoLines);
 $('btn-findlines').addEventListener('click', autoProposeLines);
+$('btn-findpoints').addEventListener('click', autoProposePoints);
+$('btn-autopoints').addEventListener('click', autoProposePoints);
 $('btn-clear-auto2').addEventListener('click', () => {
-  const n = state.lines.filter((l) => l.label.startsWith(AUTO_PREFIX)).length;
+  const n = state.lines.filter((l) => l.label.startsWith(AUTO_PREFIX)).length, np = state.lines.filter((l) => l.label.startsWith(PT_PREFIX)).length;
   clearAutoLines();
-  status(n ? `Deleted ${n} auto lines · ⌘Z / Ctrl+Z brings them back` : 'No auto lines to delete.', n ? 'ok' : 'warn');
+  status(n + np ? `Deleted ${[n && `${n} auto lines`, np && `${np} auto points`].filter(Boolean).join(' and ')} · ⌘Z / Ctrl+Z brings them back` : 'No auto lines or points to delete.', n + np ? 'ok' : 'warn');
 });
 $('btn-autocal').addEventListener('click', runAutoCalibrate);
 $('btn-autoalign').addEventListener('click', autoAlign);
@@ -2722,7 +2805,7 @@ function updateResults() {
         html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td class="na" colspan="3">${p.noGround ? 'a point does not hit the ground' : 'degenerate'}</td></tr>`;
         continue;
       }
-      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td>${fmt(p.m.angle, 2)}°</td><td title="Allowed: ${fmt(p.tol * 100, 1)} cm (the lines' distance from their cameras)">${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)} cm${p.tol > state.settings.thrDist * 1.05 ? ` <span class="tol">≤ ${fmt(p.tol * 100, 0)}</span>` : ''}</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
+      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td>${p.m.point ? '<span class="na" title="A ground point: only its distance counts">·</span>' : `${fmt(p.m.angle, 2)}°`}</td><td title="Allowed: ${fmt(p.tol * 100, 1)} cm (the lines' distance from their cameras)">${p.m.point ? fmt(p.m.maxDist * 100, 1) : `${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)}`} cm${p.tol > state.settings.thrDist * 1.05 ? ` <span class="tol">≤ ${fmt(p.tol * 100, 0)}</span>` : ''}</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
     }
   }
   html += '</tbody></table>';
@@ -2772,6 +2855,8 @@ bindSetting('set-pv-lines', 'previewLines', (v) => v, requestRender);
 bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-far-d', 'farD', (v) => Math.max(0, +v || 0), () => { updateResults(); requestRender(); });
+bindSetting('set-align-points', 'alignPoints', (v) => v, () => {});
+$('set-align-points').checked = !!state.settings.alignPoints;
 // the match tolerance has an input in the Align tab and one in Settings: keep them in step
 for (const el of document.querySelectorAll('input.match-tol')) {
   el.addEventListener('input', () => {
@@ -3669,6 +3754,7 @@ window.projekt = {
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
   // test helpers
+  linesChanged: () => onLinesChanged(true),
   groundToScreen2d: (pts) => {
     const r = paneRects()['2d'], vr = viewport.getBoundingClientRect();
     return pts.map((P) => { const q = projPt(P, cam2d, r); return [vr.left + q[0], vr.top + q[1]]; });

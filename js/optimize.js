@@ -46,7 +46,7 @@ function solve(A, b) {
 
 /**
  * cams:  [{ cam, locked }]  (cam has baseR, baseC, nudge, intrinsics)
- * lines: [{ camera, label, a:[u,v], b:[u,v], frame? }]
+ * lines: [{ camera, label, a:[u,v], b:[u,v], frame?, pt? }]  (pt: a ground point, a = b)
  * free:  { yaw: true, pitch: true, ... } which nudges may change
  * frameOf: line -> rig->world pose {R, t} of the line's frame (sequences), or null
  *          (a line whose frame is unknown is skipped: return undefined)
@@ -64,8 +64,8 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     const i = idxOf.get(l.camera);
     const F = frameOf(l);
     if (i == null || F === undefined) continue;
-    const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = unprojectCam(cams[i].cam, l.b[0], l.b[1]);
-    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F, gz: groundFor(F, groundZ).z }); // the frame's ground (see camera.js)
+    const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = l.pt ? ra : unprojectCam(cams[i].cam, l.b[0], l.b[1]);
+    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F, gz: groundFor(F, groundZ).z, pt: !!l.pt }); // the frame's ground (see camera.js)
   }
   const byLabel = new Map();
   for (const o of obs) { if (!byLabel.has(o.label)) byLabel.set(o.label, []); byLabel.get(o.label).push(o); }
@@ -121,13 +121,17 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
       const pa = get(A), pb = get(B);
       const a0 = groundPoint(A.ra, pa.R, pa.C, A.gz), a1 = groundPoint(A.rb, pa.R, pa.C, A.gz);
       const b0 = groundPoint(B.ra, pb.R, pb.C, B.gz), b1 = groundPoint(B.rb, pb.R, pb.C, B.gz);
-      if (!a0 || !a1 || !b0 || !b1) { r.push(1, 1, 1, 1); continue; } // pushed far off: strongly penalised
+      const nr = A.pt && B.pt ? 2 : A.pt || B.pt ? 1 : 4; // residuals of this pair (a fixed count)
+      if (!a0 || !a1 || !b0 || !b1) { for (let k = 0; k < nr; k++) r.push(1); continue; } // pushed far off: strongly penalised
       const w = (p) => (raw ? 1 : 1 / pairScale(Math.hypot(p[0] - pa.C[0], p[1] - pa.C[1]), Math.hypot(p[0] - pb.C[0], p[1] - pb.C[1]), farD));
-      r.push(sdist(b0, a0, a1) * w(b0), sdist(b1, a0, a1) * w(b1), sdist(a0, b0, b1) * w(a0), sdist(a1, b0, b1) * w(a1));
+      if (A.pt && B.pt) { const s = w(a0); r.push((b0[0] - a0[0]) * s, (b0[1] - a0[1]) * s); } // two copies of a ground point: both axes
+      else if (A.pt) r.push(sdist(a0, b0, b1) * w(a0)); // a point against a line: its distance to the line
+      else if (B.pt) r.push(sdist(b0, a0, a1) * w(b0));
+      else r.push(sdist(b0, a0, a1) * w(b0), sdist(b1, a0, a1) * w(b1), sdist(a0, b0, b1) * w(a0), sdist(a1, b0, b1) * w(a1));
     }
     return r;
   };
-  const nData = pairs.length * 4;
+  const nData = pairs.reduce((s, [A, B]) => s + (A.pt && B.pt ? 2 : A.pt || B.pt ? 1 : 4), 0);
   const priorRes = (x) => slots.map(({ k }, j) => (PRIOR_W * (x[j] - x0[j])) / SIGMA[k]);
   const robustW = (r) => r.map((v) => (Math.abs(v) <= huber ? 1 : huber / Math.abs(v)));
   const cost = (r, w) => r.reduce((s, v, i) => s + w[i] * v * v, 0);
