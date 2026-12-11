@@ -25,12 +25,12 @@ The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2
 | Demo | Link | Cameras | Frames | Source / license |
 |---|---|---|---|---|
 | nuScenes · Boston | `?demo=nuscenes` | 6 pinhole (undistorted) | 5, 0.5 s apart, per-camera poses | nuScenes v1.0-mini scene-0103, CC BY-NC-SA 4.0 |
-| Argoverse 2 · crosswalk | `?demo=argoverse2` | 7 ring cameras (radial distortion) | 4, per-camera poses | Argoverse 2 Sensor, val log 1f434d15, CC BY-NC-SA 4.0 |
+| Argoverse 2 · crosswalk | `?demo=argoverse2` | 7 ring cameras (pinhole, images already undistorted) | 4, per-camera poses | Argoverse 2 Sensor, val log 1f434d15, CC BY-NC-SA 4.0 |
 | KITTI · stereo | `?demo=kitti` | 2 colour cameras (rectified) | 4, OXTS poses | KITTI raw 2011_09_26_drive_0001, CC BY-NC-SA 3.0 |
 
 The dataset excerpts are for non-commercial use only (see the README in each folder). Ground heights come from a plane fitted to each dataset's lidar; projecting that lidar through the converted calibrations lands on the right pixels in every camera.
 
-Expect real data to miss the synthetic demo's 5 cm / 1° tolerance with the published calibrations: roads have camber and slopes (1–3 % in these clips) that a single flat ground plane ignores, far-away paint is only a few pixels wide, and cameras on a moving car are not triggered at the same instant. KITTI's stereo pair agrees to about 5 cm / 0.2°; nuScenes and Argoverse 2 neighbours, which overlap only at the image edges, to roughly 10–25 cm / 2°. Adjust *Max range* and tolerances in Settings, or use the demos to see how *Auto-align* behaves on real images.
+Expect real data to miss the synthetic demo's 5 cm / 1° tolerance with the published calibrations: roads have camber and slopes (1–3 % in these clips) that a single flat ground plane ignores, far-away paint is only a few pixels wide, and cameras on a moving car are not triggered at the same instant. KITTI's stereo pair agrees to about 5 cm / 0.2° and Argoverse 2 neighbours to about 4 cm / 1°; nuScenes neighbours, which overlap only at the image edges, to roughly 10–25 cm / 2° (the same nuScenes camera also disagrees with itself by about 16 cm between frames, which points at the road's slope or the vehicle poses rather than the cameras). Adjust *Max range* and tolerances in Settings, or use the demos to see how *Auto-align* behaves on real images.
 
 ## Starter kit
 

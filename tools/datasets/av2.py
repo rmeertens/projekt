@@ -30,7 +30,10 @@ for c, nm in NAMES.items():
     e, k = ext.loc[c], intr.loc[c]
     cams.append({"name": nm, "image": f"images/f0/{nm}.jpg", "width": int(k.width_px), "height": int(k.height_px),
                  "intrinsics": {"model": "pinhole", "fx": float(k.fx_px), "fy": float(k.fy_px), "cx": float(k.cx_px), "cy": float(k.cy_px),
-                                "distortion": [float(k.k1), float(k.k2), 0, 0, float(k.k3)]},
+                                # The released images are already distortion-free: the official av2 API projects
+                                # with K alone, and long straight edges are straightest with no distortion
+                                # (applying k1..k3 bends them ~2.5x more). k1..k3 are not used.
+                                "distortion": [0, 0, 0, 0, 0]},
                  "extrinsics": {"type": "camera_to_world", "camera_frame": "opencv", "translation": [round(float(v), 6) for v in (e.tx_m, e.ty_m, e.tz_m)],
                                 "quaternion_wxyz": [round(float(v), 9) for v in (e.qw, e.qx, e.qy, e.qz)]}})
 frames, grounds, jobs = [], [], []
