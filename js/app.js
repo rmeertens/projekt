@@ -508,6 +508,30 @@ function tag(ctx, text, x, y, fg, bg) {
   ctx.fillText(text, x, y);
 }
 
+// lines on the 2D / 3D views. In the Preview only those of the frames whose images are shown
+// (the current one, the compared one, or all with All frames); the other tabs show every frame
+function overlayLines() {
+  const ls = shownLines();
+  if (state.tab !== 'preview' || allFramesOn() || !multiFrame()) return ls;
+  return ls.filter((l) => { const k = frameIdx(l); return k === state.frame || (cmpFrames() && k === state.cmpFrame); });
+}
+// a line on the ground, cut to the part within range of its camera: the ground image stops at
+// that range, and points near the horizon would otherwise draw streaks far beyond it
+function overlaySeg(l) {
+  const seg = groundSeg(l), c = camByName(l.camera);
+  if (!seg || !c) return seg;
+  const C = camAt(c, frameIdx(l)).C, R = state.settings.maxRange;
+  const [A, B] = seg, dx = B[0] - A[0], dy = B[1] - A[1], fx = A[0] - C[0], fy = A[1] - C[1];
+  const a = dx * dx + dy * dy, b = 2 * (fx * dx + fy * dy), cc = fx * fx + fy * fy - R * R;
+  if (a < 1e-12) return cc <= 0 ? seg : null;
+  const disc = b * b - 4 * a * cc;
+  if (disc <= 0) return null;
+  const sq = Math.sqrt(disc), lo = Math.max(0, (-b - sq) / (2 * a)), hi = Math.min(1, (-b + sq) / (2 * a));
+  if (lo >= hi) return null;
+  const at = (t) => [A[0] + dx * t, A[1] + dy * t, A[2] + (B[2] - A[2]) * t];
+  return [at(lo), at(hi)];
+}
+
 let lastResults = [];
 function drawOverlay(rects, dpr) {
   const ctx = octx;
@@ -522,19 +546,21 @@ function drawOverlay(rects, dpr) {
     ctx.beginPath(); ctx.rect(r.x, r.y, r.w, r.h); ctx.clip();
     // projected ground lines
     const labelPos = {};
-    const hideLines = state.tab === 'preview' && !state.settings.previewLines; // Preview's "Lines" toggle
-    for (const l of hideLines ? [] : shownLines()) {
+    const pv = state.tab === 'preview';
+    const hideLines = pv && !state.settings.previewLines; // Preview's "Lines" toggle
+    for (const l of hideLines ? [] : overlayLines()) {
       const c = camByName(l.camera);
       if (!c) continue;
-      const seg = groundSeg(l);
+      const seg = overlaySeg(l);
       if (!seg) continue;
       const A = [seg[0][0], seg[0][1], g], B = [seg[1][0], seg[1][1], g];
       const s = projSeg(A, B, cam, r);
       if (!s) continue;
       const sel = state.selectedLabel === l.label, other = !inCurFrame(l); // other frames: thinner
-      ctx.strokeStyle = '#000a'; ctx.lineWidth = sel ? 6 : other ? 3.5 : 4.5; ctx.lineCap = 'round';
+      // thin in the Preview, so the paint edge under the line stays visible
+      ctx.strokeStyle = '#000a'; ctx.lineWidth = sel ? 6 : other || pv ? 3.2 : 4.5; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
-      ctx.strokeStyle = c.color; ctx.lineWidth = sel ? 3.5 : other ? 1.4 : 2.2;
+      ctx.strokeStyle = c.color; ctx.lineWidth = sel ? 3.5 : other ? 1.4 : pv ? 1.6 : 2.2;
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
       if (!labelPos[l.label]) labelPos[l.label] = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
     }
