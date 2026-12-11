@@ -38,7 +38,7 @@ const state = {
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, thrAngle: 1, thrDist: 0.05, layout: 'split',
-    imgMode: 'raw', rectFov: 120, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
+    imgMode: 'raw', rectFov: 160, matchTol: 0.4, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
   tab: 'preview',
@@ -1142,13 +1142,39 @@ function selectCam(i) {
 function activeEntry() { return state.cams[state.activeCam]; }
 
 // ---- raw vs rectified display. Lines are always stored in raw image pixels.
-const RECT_MAX_W = 1600;
+// The rectified view is sized to hold every pixel of the raw image: the raw image's outline is
+// unprojected and the pinhole image plane is made just large enough for it, at the camera's own
+// focal length (so the centre keeps its resolution), shrunk only to stay within RECT_MAX_PX.
+// Only rays wider than the max field of view (very wide fisheyes) cannot fit a pinhole and are cut.
+const RECT_MAX_PX = 6e6, RECT_MAX_SIDE = 6000;
+const rectKCache = new Map();
 function rectIntrinsics(cam) {
-  const s = Math.min(1, RECT_MAX_W / cam.width);
-  const width = Math.round(cam.width * s), height = Math.round(cam.height * s);
-  if (cam.model === 'pinhole') return { fx: cam.fx * s, fy: cam.fy * s, cx: cam.cx * s, cy: cam.cy * s, width, height };
-  const f = width / 2 / Math.tan((Math.min(170, Math.max(20, state.settings.rectFov)) * Math.PI) / 360);
-  return { fx: f, fy: f, cx: width / 2, cy: height / 2, width, height };
+  const maxHalf = (Math.min(170, Math.max(20, state.settings.rectFov)) * Math.PI) / 360;
+  const key = [cam.model, cam.width, cam.height, cam.fx, cam.fy, cam.cx, cam.cy, cam.skew, cam.dist.join(), maxHalf].join('|');
+  const hit = rectKCache.get(cam.name);
+  if (hit && hit.key === key) return hit.K;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity, clipped = false;
+  const N = 48;
+  for (let j = 0; j <= N; j++) for (let i = 0; i <= N; i++) {
+    const r = unprojectCam(cam, (cam.width * i) / N, (cam.height * j) / N);
+    if (!r) continue;
+    const rho = Math.hypot(r[0], r[1]);
+    let x = 0, y = 0;
+    if (rho > 1e-12) {
+      const th = Math.atan2(rho, r[2]);
+      if (th > maxHalf + 1e-9) clipped = true;
+      const t = Math.tan(Math.min(th, maxHalf)) / rho;
+      x = r[0] * t; y = r[1] * t;
+    }
+    x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y);
+  }
+  if (!(x1 > x0 && y1 > y0)) { x0 = y0 = -1; x1 = y1 = 1; }
+  const fx = Math.abs(cam.fx), fy = Math.abs(cam.fy);
+  const w = (x1 - x0) * fx, h = (y1 - y0) * fy;
+  const s = Math.min(1, Math.sqrt(RECT_MAX_PX / (w * h)), RECT_MAX_SIDE / w, RECT_MAX_SIDE / h);
+  const K = { fx: fx * s, fy: fy * s, cx: -x0 * fx * s, cy: -y0 * fy * s, width: Math.ceil(w * s), height: Math.ceil(h * s), clipped };
+  rectKCache.set(cam.name, { key, K });
+  return K;
 }
 // the camera model used for drawing: the real one, or a distortion-free pinhole with the same pose
 function viewCam(c) {
@@ -1171,7 +1197,7 @@ const rectCache = new Map();
 function rectifiedImage(c, v) {
   const im = state.images.get(c.imageKey);
   const cam = c.cam;
-  const key = [cam.model, cam.fx, cam.fy, cam.cx, cam.cy, cam.skew, cam.dist.join(), v.width, v.height, v.fx, v.cx].join('|');
+  const key = [cam.model, cam.fx, cam.fy, cam.cx, cam.cy, cam.skew, cam.dist.join(), v.width, v.height, v.fx, v.fy, v.cx, v.cy].join('|');
   const hit = rectCache.get(cam.name);
   if (hit && hit.key === key && hit.source === im.source) return hit.canvas;
   const src = imageRGBA(im.source);
@@ -1262,6 +1288,7 @@ function drawImageInner() {
   const c = activeEntry();
   if (!c) return;
   const v = viewCam(c);
+  $('rect-fov-wrap').hidden = !v.clipped;
   // image
   ctx.setTransform(dpr * iview.s, 0, 0, dpr * iview.s, dpr * iview.ox, dpr * iview.oy);
   ctx.imageSmoothingEnabled = iview.s < 2;
@@ -1560,7 +1587,6 @@ imgCanvas.addEventListener('dblclick', () => { fitImageView(); drawImage(); });
 function setImgMode(mode) {
   state.settings.imgMode = mode;
   for (const b of $('img-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === mode);
-  $('rect-fov-wrap').hidden = mode !== 'rect';
   fitImageView(); drawImage();
 }
 for (const b of $('img-mode').querySelectorAll('button')) b.addEventListener('click', () => setImgMode(b.dataset.mode));
@@ -1716,7 +1742,7 @@ function setSnap(on) { state.settings.snap = on; $('img-snap').checked = on; $('
 $('img-snap').addEventListener('change', (e) => setSnap(e.target.checked));
 $('bev-snap').addEventListener('change', (e) => setSnap(e.target.checked));
 $('rect-fov').addEventListener('change', (e) => {
-  state.settings.rectFov = Math.max(20, Math.min(170, +e.target.value || 120));
+  state.settings.rectFov = Math.max(20, Math.min(170, +e.target.value || 160));
   fitImageView(); drawImage();
 });
 
@@ -2994,6 +3020,7 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 // debugging handle
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
+  viewCam, rawToView,
   // test helpers
   groundToScreen2d: (pts) => {
     const r = paneRects()['2d'], vr = viewport.getBoundingClientRect();
