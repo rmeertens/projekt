@@ -2,7 +2,7 @@
 
 Project your camera images onto the ground plane and check whether ground lines line up between cameras.
 
-Live at **https://projekt.meertens.dev** (static site, everything runs in the browser, nothing is uploaded).
+Live at **https://projekt.meertens.dev** (static site, everything runs in the browser, nothing is uploaded; the live site counts visits and feature use with Google Analytics, never the data).
 
 ## What it does
 

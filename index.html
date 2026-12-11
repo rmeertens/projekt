@@ -7,6 +7,21 @@
 <meta name="description" content="Project camera images onto the ground plane using their intrinsics and extrinsics, in 2D and 3D, and check whether ground lines align between cameras.">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 26 L16 6 L28 26 Z' fill='none' stroke='%234fc3f7' stroke-width='3'/><circle cx='16' cy='6' r='3' fill='%23ffca3a'/></svg>">
 <link rel="stylesheet" href="css/style.css">
+<!-- Google tag (gtag.js): usage statistics, same property as meertens.dev. Only on the live site;
+     page_location leaves out the #b=… data of share links and ?config= / ?image= / ?lines= URLs. -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  if (/(^|\.)meertens\.dev$/.test(location.hostname)) {
+    const ga = document.createElement('script');
+    ga.async = true; ga.src = 'https://www.googletagmanager.com/gtag/js?id=G-XXWYNZC7YH';
+    document.head.appendChild(ga);
+    const q = new URLSearchParams(location.search);
+    for (const k of ['config', 'image', 'lines']) if (q.has(k)) q.set(k, '…');
+    gtag('js', new Date());
+    gtag('config', 'G-XXWYNZC7YH', { page_location: location.origin + location.pathname + (q.size ? '?' + q : '') });
+  }
+</script>
 <script type="importmap">
 { "imports": { "three": "./vendor/three.module.js" } }
 </script>
@@ -362,7 +377,7 @@
   ]
 }</pre>
   <p>Cameras that fire at different times can each have the vehicle pose at their own timestamp: <code>"camera_poses": { "front": { ...pose... } }</code> in a frame (others use <code>pose</code>). Lines of a sequence name their frame: <code>{ "camera": "front", "frame": "t1", "label": "L1", ... }</code> (none: the first frame).</p>
-  <p>The tool is static and runs fully in your browser; nothing is uploaded. Nudges: <i>yaw</i> turns about world Z, <i>pitch</i> tilts the optical axis down (+), <i>roll</i> rotates about the optical axis; <i>x/y/z</i> shift the camera in world metres.</p>
+  <p>The tool is static and runs fully in your browser; nothing is uploaded (the live site counts page views and which features are used with Google Analytics, never your images, calibration or lines). Nudges: <i>yaw</i> turns about world Z, <i>pitch</i> tilts the optical axis down (+), <i>roll</i> rotates about the optical axis; <i>x/y/z</i> shift the camera in world metres.</p>
 </dialog>
 
 

@@ -858,7 +858,12 @@ async function sniffType(blob) {
   return '';
 }
 
+// usage statistics (Google Analytics, set up in index.html on the live site only): event names
+// and fixed parameters, never images, calibration, lines or URLs
+const track = (name, params = {}) => { try { window.gtag?.('event', name, params); } catch {} };
+
 async function loadItems(items) {
+  track('load_data', { source: 'files' });
   $('demo-note').hidden = true; // your own data now
   const queue = [...items];
   const jsons = [];
@@ -893,6 +898,7 @@ async function loadItems(items) {
 }
 
 async function loadFromUrl(url, extra = {}) {
+  track('load_data', { source: 'url' });
   status(`Fetching ${url}…`);
   const abs = new URL(url, location.href).href;
   const blob = await fetchBlob(abs);
@@ -2179,6 +2185,7 @@ function proposeLines(tol) {
 }
 
 async function autoProposeLines() {
+  track('find_lines');
   if (usableSlots().length < 2) {
     const m = 'Need at least two cameras (or frames) with images.';
     status(m, 'err'); return autoMsg(m, 'err');
@@ -2232,6 +2239,7 @@ const unlinkedNote = (res) => (res.unconnected.length ? `<br><span class="warn">
 
 let calUndo = null;
 function runAutoCalibrate() {
+  track('auto_calibrate');
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
   const res = calibrateOnce();
   if (!res.ok) return autoMsg(calibrationErr(res), 'err');
@@ -2248,6 +2256,7 @@ function runAutoCalibrate() {
 // few or only parallel lines): it is put back and held still for the remaining rounds.
 const ALIGN_MAX_DEG = 5, ALIGN_MAX_M = 0.5;
 async function autoAlign() {
+  track('auto_align');
   if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
   if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
@@ -2929,6 +2938,7 @@ function currentCalibration() {
   return correctedCalibration(state.calibRootText, state.cams.map((c) => c.cam));
 }
 function downloadCalibration() {
+  track('download_calibration');
   const calib = currentCalibration();
   if (!calib) return status('Nothing to download: load a calibration first', 'err');
   const adjusted = state.cams.some((c) => isNudged(c.cam));
@@ -3189,6 +3199,7 @@ async function openDemo(id) {
   await loadDemoById(id);
 }
 async function loadDemoById(id) {
+  track('open_demo', { demo: String(id).slice(0, 20) });
   const d = DEMOS.find((x) => x.id === id) || (/^seq/.test(id) ? DEMOS[1] : DEMOS[0]);
   const note = $('demo-note');
   note.hidden = !d.dir;
@@ -3223,6 +3234,7 @@ async function loadFromLocation() {
   try {
     if (embedded) {
       $('busy').textContent = 'Unpacking embedded data…'; $('busy').hidden = false;
+      track('load_data', { source: 'link' });
       const obj = await decodeBundle(embedded);
       state.images.clear(); state.assign = {}; state.lines = [];
       const errors = await loadObject(obj);

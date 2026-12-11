@@ -19,6 +19,7 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 - `examples/starter-kit/`: the downloadable starter kit (same rig as the demo, as files + README). Also used by `?config=examples/starter-kit/calibration.json&lines=lines.json`.
 - `examples/projekt-starter-kit.zip`: built from the folder above. **After changing the kit, `tools/make_link.py` or the calibration format, rebuild it**: `node tools/build_format_reference.mjs && python3 tools/build_starter_kit.py`, and commit the zip.
 - `tools/make_link.py`: offline builder for `#b=` links.
+- Analytics: `index.html` loads Google Analytics (`G-XXWYNZC7YH`, the meertens.dev property) only on `*.meertens.dev`, with a `page_location` that leaves out `#b=` data and `?config=`/`?image=`/`?lines=` values; `track(name, params)` in `js/app.js` sends usage events (load_data, open_demo, find_lines, auto_calibrate, auto_align, download_calibration). Never send images, calibration, lines or URLs.
 - `vendor/`: three.js r187 + OrbitControls, loaded via an import map. Don't add a build step.
 
 Conventions: world is z-up, ground is z = ground_height; internally cameras use the OpenCV optical frame and `cam.R` maps camera → world.
