@@ -28,6 +28,8 @@ const state = {
   cmpFrame: -1, // frame compared with the current one in the preview (-1: none)
   selectedLabel: null,
   selectedLine: null,
+  multiSel: new Set(), // several lines selected with the Select tool's box
+  tool: (() => { try { return localStorage.getItem('projekt.tool') || 'draw'; } catch { return 'draw'; } })(),
   activeCam: 0,
   hover: null,
   drawMode: false,
@@ -1372,9 +1374,10 @@ function drawImageInner() {
     if (!isActiveSlot(l)) continue;
     const lv = lineInView(c, v, l);
     if (!lv) continue;
-    const sel = state.selectedLine === l, hov = state.hoverLine === l && !sel;
+    const sel = state.selectedLine === l || state.multiSel.has(l), hov = state.hoverLine === l && !sel;
     const selLabel = state.selectedLabel === l.label;
-    ctx.strokeStyle = sel ? '#fff' : hov ? '#fffa' : '#000c'; ctx.lineWidth = sel ? 6 : hov ? 6 : selLabel ? 4.5 : 4;
+    const doomed = hov && state.tool === 'erase';
+    ctx.strokeStyle = doomed ? '#ff4d4d' : sel ? '#fff' : hov ? '#fffa' : '#000c'; ctx.lineWidth = doomed ? 8 : sel ? 6 : hov ? 6 : selLabel ? 4.5 : 4;
     polyline(ctx, lv.pts, v);
     ctx.strokeStyle = c.color; ctx.lineWidth = selLabel || sel || hov ? 2.8 : 2;
     polyline(ctx, lv.pts, v);
@@ -1387,8 +1390,16 @@ function drawImageInner() {
     tag(ctx, l.label, s[0], s[1] - 14, '#fff', '#000b');
   }
 
+  // selection box
+  if (drag && drag.kind === 'box') {
+    const [bx, by] = [Math.min(drag.x0, drag.x1), Math.min(drag.y0, drag.y1)];
+    ctx.fillStyle = '#4da3ff22'; ctx.strokeStyle = '#4da3ff'; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+    ctx.fillRect(bx, by, Math.abs(drag.x1 - drag.x0), Math.abs(drag.y1 - drag.y0));
+    ctx.strokeRect(bx + 0.5, by + 0.5, Math.abs(drag.x1 - drag.x0), Math.abs(drag.y1 - drag.y0));
+    ctx.setLineDash([]);
+  }
   // line being drawn (view coordinates)
-  if (drag && drag.kind === 'draw' && drag.b) {
+  if (drag && drag.kind === 'draw' && drag.b && !drag.noDraw) {
     ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.setLineDash([4, 3]);
     polyline(ctx, segmentCurve(v, drag.a, drag.b, 40), v);
     ctx.setLineDash([]);
@@ -1462,6 +1473,100 @@ function hitTest(x, y) {
 
 function evPos(e) { const r = imgCanvas.getBoundingClientRect(); return [e.clientX - r.left, e.clientY - r.top]; }
 
+// ---- line tools: select (box selection), draw, erase
+const TOOL_HINTS = {
+  select: '<b>Select</b>: click a line to select it · drag a box around lines to select several (Shift adds / Shift-click toggles) · drag a selected line to move it, its end handles to adjust it · Del deletes, Esc deselects · wheel zooms, right-drag pans, double-click fits · R: raw / rectified · V / D / E switch tools.',
+  draw: "<b>Draw</b>: drag along a painted ground line to add it; every drag adds the next line (it gets the label of another camera's line on the same paint, else a new one) · click a line to select it, then click another camera's dashed line to pair them · drag the selected line's end handles to adjust, Alt-drag to move · ⌘Z / Ctrl+Z undoes · wheel zooms, right-drag pans, double-click fits · R: raw / rectified · V / D / E switch tools.",
+  erase: '<b>Erase</b>: click a line, or drag across several, to delete them from this camera · ⌘Z / Ctrl+Z brings them back · wheel zooms, right-drag pans · V / D / E switch tools.',
+};
+function setTool(tool) {
+  if (!TOOL_HINTS[tool]) tool = 'draw';
+  state.tool = tool;
+  try { localStorage.setItem('projekt.tool', tool); } catch {}
+  for (const b of $('tool-seg').querySelectorAll('button')) b.classList.toggle('on', b.dataset.tool === tool);
+  imgCanvas.classList.toggle('tool-select', tool === 'select');
+  imgCanvas.classList.toggle('tool-erase', tool === 'erase');
+  imgCanvas.style.cursor = '';
+  $('img-hint').innerHTML = TOOL_HINTS[tool] + ' Mark the <b>same label</b> in two or more cameras to compare them.';
+  if (tool === 'erase' && (state.selectedLine || state.multiSel.size)) { selectLine(null); updateMultiBar(); }
+  state.hoverLine = null;
+  drawImage();
+}
+for (const b of $('tool-seg').querySelectorAll('button')) b.addEventListener('click', () => setTool(b.dataset.tool));
+// delete this camera's line under (x, y) screen px, during an eraser stroke
+function eraseAt(x, y) {
+  const hit = hitTest(x, y);
+  if (!hit || hit.kind === 'ghost') return;
+  const l = hit.line;
+  state.lines = state.lines.filter((o) => o !== l);
+  drag.erased.push(l);
+  if (state.selectedLine === l) state.selectedLine = null;
+  state.multiSel.delete(l);
+  state.hoverLine = null;
+  onLinesChanged(false);
+}
+// this camera's lines with any part inside the screen rectangle
+function linesInBox(x0, y0, x1, y1) {
+  const c = activeEntry();
+  if (!c) return [];
+  const v = viewCam(c);
+  const [l, r, t, b] = [Math.min(x0, x1), Math.max(x0, x1), Math.min(y0, y1), Math.max(y0, y1)];
+  const inside = (p) => p[0] >= l && p[0] <= r && p[1] >= t && p[1] <= b;
+  return linesOfActive().filter((line) => {
+    const lv = lineInView(c, v, line);
+    if (!lv) return false;
+    const pts = lv.pts.filter(Boolean).map(toScr);
+    for (let i = 0; i < pts.length; i++) {
+      if (inside(pts[i])) return true;
+      // a segment crossing the box without a sample inside it
+      if (i && segHitsBox(pts[i - 1], pts[i], l, r, t, b)) return true;
+    }
+    return false;
+  });
+}
+function segHitsBox(p, q, l, r, t, b) {
+  let t0 = 0, t1 = 1;
+  const dx = q[0] - p[0], dy = q[1] - p[1];
+  for (const [pp, qq] of [[-dx, p[0] - l], [dx, r - p[0]], [-dy, p[1] - t], [dy, b - p[1]]]) {
+    if (pp === 0) { if (qq < 0) return false; continue; }
+    const k = qq / pp;
+    if (pp < 0) t0 = Math.max(t0, k); else t1 = Math.min(t1, k);
+    if (t0 > t1) return false;
+  }
+  return true;
+}
+function setMultiSel(set) {
+  set = new Set([...set].filter((l) => state.lines.includes(l)));
+  if (set.size === 1) { state.multiSel = new Set(); selectLine([...set][0]); return; }
+  state.multiSel = set;
+  state.selectedLine = null;
+  if (set.size) state.selectedLabel = null;
+  updateMultiBar();
+  updateResults(); drawImage(); requestRender();
+}
+function updateMultiBar() {
+  const n = state.multiSel.size;
+  $('multi-bar').hidden = n < 2;
+  if (n >= 2) $('mb-text').textContent = `${n} lines selected: ${shortList([...state.multiSel].map((l) => l.label), 5)}`;
+}
+function deleteMultiSel() {
+  const del = state.multiSel;
+  if (!del.size) return;
+  state.lines = state.lines.filter((l) => !del.has(l));
+  status(`Deleted ${del.size} lines · ⌘Z / Ctrl+Z brings them back`, 'ok');
+  state.multiSel = new Set(); state.hoverLine = null;
+  updateMultiBar();
+  onLinesChanged(true);
+}
+$('mb-del').addEventListener('click', deleteMultiSel);
+$('mb-x').addEventListener('click', () => setMultiSel(new Set()));
+$('mb-snap').addEventListener('click', () => {
+  let ok = 0;
+  for (const l of state.multiSel) { const c = camByName(l.camera); if (c && snapLineInImage(c, l)) ok++; }
+  status(`Snapped ${ok} of ${state.multiSel.size} lines to the nearest edge.`, ok ? 'ok' : 'warn');
+  onLinesChanged(true);
+});
+
 // view coordinate under the cursor -> raw pixel (clamped to the image), or null
 function rawAt(c, v, x, y) {
   const q = toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? v.height : v.width)));
@@ -1476,8 +1581,29 @@ imgCanvas.addEventListener('pointerdown', (e) => {
   if (!c) return;
   imgCanvas.setPointerCapture(e.pointerId);
   const [x, y] = evPos(e);
-  if (e.button === 1 || e.button === 2 || e.shiftKey || state.tab === 'settings') {
+  const tool = state.tab === 'settings' ? 'pan' : state.tool;
+  if (e.button === 1 || e.button === 2 || (e.shiftKey && tool !== 'select') || tool === 'pan') {
     drag = { kind: 'pan', x, y, ox: iview.ox, oy: iview.oy };
+    return;
+  }
+  if (tool === 'erase') {
+    hideSameBar();
+    drag = { kind: 'erase', erased: [], x, y };
+    eraseAt(x, y);
+    return;
+  }
+  if (tool === 'select') {
+    const hit = hitTest(x, y);
+    if (hit?.kind === 'end' && hit.line === state.selectedLine) { drag = { kind: 'end', line: hit.line, end: hit.end }; return; }
+    if (hit && hit.kind !== 'ghost') {
+      // drag a line (or the whole selection it belongs to) to move it; a click selects it
+      const v = viewCam(c);
+      const group = state.multiSel.has(hit.line) ? [...state.multiSel] : [hit.line];
+      drag = { kind: 'move', line: hit.line, group: group.map((l) => ({ l, a0: rawToView(c, v, l.a), b0: rawToView(c, v, l.b) })), sx: x, sy: y, moved: false, toggle: e.shiftKey };
+      return;
+    }
+    if (hit?.kind === 'ghost' && !e.shiftKey) { drag = { kind: 'draw', a: toImg(x, y), b: null, sx: x, sy: y, hit, noDraw: true }; return; }
+    drag = { kind: 'box', x0: x, y0: y, x1: x, y1: y, add: e.shiftKey };
     return;
   }
   // Dragging draws a new line. Only the end handles of the selected line adjust it,
@@ -1486,7 +1612,7 @@ imgCanvas.addEventListener('pointerdown', (e) => {
   if (hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey) { drag = { kind: 'end', line: hit.line, end: hit.end }; return; }
   if (hit && hit.kind !== 'ghost' && e.altKey) {
     const v = viewCam(c);
-    drag = { kind: 'move', line: hit.line, sx: x, sy: y, moved: false, a0: rawToView(c, v, hit.line.a), b0: rawToView(c, v, hit.line.b) };
+    drag = { kind: 'move', line: hit.line, group: [{ l: hit.line, a0: rawToView(c, v, hit.line.a), b0: rawToView(c, v, hit.line.b) }], sx: x, sy: y, moved: false };
     return;
   }
   const vw = viewCam(c);
@@ -1496,20 +1622,31 @@ imgCanvas.addEventListener('pointerdown', (e) => {
 imgCanvas.addEventListener('pointermove', (e) => {
   const [x, y] = evPos(e);
   if (!drag) {
-    const hit = hitTest(x, y);
+    let hit = hitTest(x, y);
+    if (state.tool === 'erase' && hit?.kind === 'ghost') hit = null; // only this camera's lines can be erased
     const handle = hit?.kind === 'end' && hit.line === state.selectedLine && !e.altKey;
-    imgCanvas.style.cursor = handle ? 'grab' : hit?.kind === 'ghost' ? (state.selectedLine ? 'copy' : 'pointer') : hit && e.altKey ? 'move' : hit ? 'pointer' : 'crosshair';
+    imgCanvas.style.cursor = state.tool === 'erase' || state.tab === 'settings' ? ''
+      : handle ? 'grab' : hit?.kind === 'ghost' ? (state.selectedLine ? 'copy' : 'pointer')
+      : hit && (e.altKey || state.tool === 'select') ? 'move' : hit ? 'pointer' : state.tool === 'select' ? 'default' : 'crosshair';
     if ((hit?.line || null) !== state.hoverLine) { state.hoverLine = hit?.line || null; drawImage(); }
     return;
   }
   if (drag.kind === 'move') {
     if (!drag.moved && Math.hypot(x - drag.sx, y - drag.sy) < 4) return;
     drag.moved = true;
-    if (state.selectedLine !== drag.line) selectLine(drag.line);
-    moveLine(drag.line, drag.a0, drag.b0, (x - drag.sx) / iview.s, (y - drag.sy) / iview.s);
+    if (drag.group.length === 1 && state.selectedLine !== drag.line) selectLine(drag.line);
+    for (const g of drag.group) moveLine(g.l, g.a0, g.b0, (x - drag.sx) / iview.s, (y - drag.sy) / iview.s);
     onLinesChanged(false);
     return;
   }
+  if (drag.kind === 'erase') {
+    // erase everything the pointer passes over (sampled every few pixels, so fast strokes do not skip lines)
+    const n = Math.ceil(Math.hypot(x - drag.x, y - drag.y) / 3);
+    for (let i = 1; i <= n; i++) eraseAt(drag.x + ((x - drag.x) * i) / n, drag.y + ((y - drag.y) * i) / n);
+    drag.x = x; drag.y = y;
+    return;
+  }
+  if (drag.kind === 'box') { drag.x1 = x; drag.y1 = y; drawImage(); return; }
   if (drag.kind === 'pan') { iview.ox = drag.ox + x - drag.x; iview.oy = drag.oy + y - drag.y; drawImage(); return; }
   const c = activeEntry(), v = viewCam(c);
   if (drag.kind === 'end') {
@@ -1525,8 +1662,18 @@ imgCanvas.addEventListener('pointermove', (e) => {
 imgCanvas.addEventListener('pointerup', () => {
   if (!drag) return;
   const d = drag; drag = null;
-  if (d.kind === 'draw') {
-    if (d.b) {
+  if (d.kind === 'erase') {
+    if (d.erased.length) {
+      status(`Erased ${d.erased.length} line${d.erased.length === 1 ? '' : 's'}: ${shortList(d.erased.map((l) => l.label), 6)} · ⌘Z / Ctrl+Z brings ${d.erased.length === 1 ? 'it' : 'them'} back`, 'ok');
+      onLinesChanged(true);
+    }
+  } else if (d.kind === 'box') {
+    const picked = linesInBox(d.x0, d.y0, d.x1, d.y1);
+    const set = new Set(d.add ? [...state.multiSel, ...(state.selectedLine ? [state.selectedLine] : [])] : []);
+    for (const l of picked) set.add(l);
+    setMultiSel(set);
+  } else if (d.kind === 'draw') {
+    if (d.b && !d.noDraw) {
       const c = activeEntry(), v = viewCam(c);
       const a = viewToRaw(c, v, d.a), b = viewToRaw(c, v, d.b);
       if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) {
@@ -1566,8 +1713,13 @@ imgCanvas.addEventListener('pointerup', () => {
       } else selectLine(d.hit?.line || null); // a click: select the line under the cursor (or none)
     }
   } else if (d.kind === 'move') {
-    if (!d.moved) selectLine(d.line);
-    else { roundLine(d.line); onLinesChanged(true); }
+    if (!d.moved) {
+      if (d.toggle) { // Shift-click: add to / remove from the selection
+        const set = new Set([...state.multiSel, ...(state.selectedLine ? [state.selectedLine] : [])]);
+        set.has(d.line) ? set.delete(d.line) : set.add(d.line);
+        setMultiSel(set);
+      } else selectLine(d.line);
+    } else { for (const g of d.group) roundLine(g.l); onLinesChanged(true); }
   } else if (d.kind === 'end') {
     d.line.a = d.line.a.map((val) => +val.toFixed(2)); d.line.b = d.line.b.map((val) => +val.toFixed(2));
     onLinesChanged(true);
@@ -1748,6 +1900,7 @@ $('rect-fov').addEventListener('change', (e) => {
 
 function selectLine(line) {
   state.selectedLine = line;
+  if (state.multiSel.size) { state.multiSel = new Set(); updateMultiBar(); }
   // highlight its label, but leave the "Line label" field alone: that is the label of the
   // next line you draw (rename a line with the bar next to it)
   if (line) state.selectedLabel = line.label;
@@ -1767,8 +1920,11 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && sameBar.line) hideSameBar();
   if (e.metaKey || e.ctrlKey) return;
   const l = state.selectedLine;
-  if ((e.key === 'Delete' || e.key === 'Backspace') && l) { deleteSelectedLine(); e.preventDefault(); }
+  if ((e.key === 'Delete' || e.key === 'Backspace') && state.multiSel.size) { deleteMultiSel(); e.preventDefault(); }
+  else if ((e.key === 'Delete' || e.key === 'Backspace') && l) { deleteSelectedLine(); e.preventDefault(); }
+  else if (e.key === 'Escape' && state.multiSel.size && !state.drawMode) setMultiSel(new Set());
   else if (e.key === 'Escape' && l && !state.drawMode) { selectLine(null); }
+  else if (state.tab === 'lines' && !e.altKey && { v: 1, d: 1, e: 1 }[e.key.toLowerCase()]) setTool({ v: 'select', d: 'draw', e: 'erase' }[e.key.toLowerCase()]);
   else if (e.key.startsWith('Arrow') && l && isActiveSlot(l)) {
     // nudge the selected line by one screen pixel (Shift: ten)
     const c = activeEntry(), v = viewCam(c), k = (e.shiftKey ? 10 : 1) / iview.s;
@@ -1911,6 +2067,10 @@ function undoLines(redo = false) {
 }
 
 function onLinesChanged(full, { record = true } = {}) {
+  if (state.multiSel.size) {
+    const keep = new Set([...state.multiSel].filter((l) => state.lines.includes(l) && isActiveSlot(l)));
+    if (keep.size !== state.multiSel.size) { state.multiSel = keep.size > 1 ? keep : new Set(); updateMultiBar(); }
+  }
   if (full) {
     if (record) recordHistory();
     saveLines(); renderTabs();
@@ -1994,11 +2154,21 @@ function proposeLines(tol) {
 }
 
 async function autoProposeLines() {
-  if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
-  autoMsg('Detecting painted lines…'); await nextFrame();
+  if (usableSlots().length < 2) {
+    const m = 'Need at least two cameras (or frames) with images.';
+    status(m, 'err'); return autoMsg(m, 'err');
+  }
+  autoMsg('Detecting painted lines…'); status('Detecting painted lines in every camera…');
+  $('btn-findlines').disabled = true;
+  await nextFrame(); await nextFrame();
   const t0 = performance.now();
   const r = proposeLines(state.settings.matchTol);
+  $('btn-findlines').disabled = false;
   autoMsg(`Found ${r.segments} line segments; ${r.groups} of them are seen by two or more cameras and were added as <b>auto 1…${r.groups}</b> (${Math.round(performance.now() - t0)} ms). Check them in the images, delete wrong ones, then auto-calibrate.`, r.groups ? 'ok' : 'err');
+  const here = state.lines.filter(isActiveSlot).filter((l) => l.label.startsWith(AUTO_PREFIX)).length;
+  status(r.groups
+    ? `Found ${r.segments} edge lines; ${r.groups} seen by two or more cameras were added and paired as auto 1…${r.groups} (${here} in ${lineTag({ camera: activeEntry().cam.name, frame: frameName() })}). Erase (E) wrong ones, then Auto-calibrate in the Align tab.`
+    : `Found ${r.segments} edge lines, but none seen by two cameras: check the calibration or the detection settings.`, r.groups ? 'ok' : 'warn');
   onLinesChanged(true);
 }
 
@@ -2086,6 +2256,12 @@ function undoAutoCalibrate() {
 }
 $('btn-autolines').addEventListener('click', autoProposeLines);
 $('btn-clear-auto').addEventListener('click', clearAutoLines);
+$('btn-findlines').addEventListener('click', autoProposeLines);
+$('btn-clear-auto2').addEventListener('click', () => {
+  const n = state.lines.filter((l) => l.label.startsWith(AUTO_PREFIX)).length;
+  clearAutoLines();
+  status(n ? `Deleted ${n} auto lines · ⌘Z / Ctrl+Z brings them back` : 'No auto lines to delete.', n ? 'ok' : 'warn');
+});
 $('btn-autocal').addEventListener('click', runAutoCalibrate);
 $('btn-autoalign').addEventListener('click', autoAlign);
 $('btn-undo-cal').addEventListener('click', undoAutoCalibrate);
@@ -2536,7 +2712,7 @@ function renderGroups() {
   const el = $('groups-body');
   if (state.tab !== 'lines') return; // rendered when the tab opens
   if (!lastResults.length) {
-    el.innerHTML = '<p class="empty">No lines yet. Drag along a painted line in the image, or use <i>Auto-propose lines</i> in the Align tab.</p>';
+    el.innerHTML = '<p class="empty">No lines yet. Drag along a painted line in the image (✎ Draw), or click <i>⚡ Find all lines</i> above the image.</p>';
     return;
   }
   // columns: the shown cameras; in a sequence, per frame (the current frame, and the other
@@ -3006,6 +3182,7 @@ async function loadFromLocation() {
 window.addEventListener('hashchange', () => { if (new URLSearchParams(location.hash.slice(1)).get('b')) loadFromLocation(); });
 
 (async function init() {
+  setTool(state.tool);
   layoutPanes();
   updateAll({ refit: true });
   if (await loadFromLocation()) { requestRender(); return; }
@@ -3020,7 +3197,7 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 // debugging handle
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
-  viewCam, rawToView,
+  viewCam, rawToView, setTool,
   // test helpers
   groundToScreen2d: (pts) => {
     const r = paneRects()['2d'], vr = viewport.getBoundingClientRect();

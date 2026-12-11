@@ -109,7 +109,7 @@ body.tab-align #work { grid-template: "view results" 1fr / minmax(0, 1fr) minmax
 body.tab-align :is(#viewport, #results) { display: flex; }
 body.tab-settings #work { grid-template: "settings annot" 1fr / minmax(340px, 480px) minmax(0, 1fr); }
 body.tab-settings :is(#settings-panel, #annot) { display: flex; }
-body.tab-settings :is(.label-tools, #line-pop, #img-hint, .view-tools label.snap) { display: none !important; }
+body.tab-settings :is(.annot-tools, #line-pop, #multi-bar, #img-hint, .view-tools label.snap) { display: none !important; }
 body.tab-settings #img-canvas { cursor: grab; }
 #results-body tr[data-label] { cursor: pointer; }
 .toolbar { align-items: center; gap: 8px 12px; flex-wrap: wrap; padding: 6px 10px; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px; color: var(--muted); }
@@ -167,6 +167,17 @@ body.tab-settings #annot { border-left: 1px solid var(--line); }
 .tabs button { padding: 3px 9px; font-size: 12px; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .tabs button i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .tabs button.on { background: #233044; border-color: #46577a; }
+.annot-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; padding: 5px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.annot-tools .label-tools { margin-left: auto; }
+.find-tools { display: flex; gap: 6px; align-items: center; }
+.tool-seg button { padding: 4px 11px; font-size: 12.5px; }
+#img-canvas.tool-select { cursor: default; }
+#img-canvas.tool-erase { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20'%3E%3Ccircle cx='10' cy='10' r='7' fill='%23ff5a5a33' stroke='%23fff' stroke-width='1.5'/%3E%3Ccircle cx='10' cy='10' r='7' fill='none' stroke='%23000' stroke-width='.6'/%3E%3C/svg%3E") 10 10, crosshair; }
+#multi-bar { position: absolute; z-index: 3; top: 8px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px; align-items: center; padding: 4px 6px 4px 10px; font-size: 12px;
+  background: #11161ef0; border: 1px solid #3a4556; border-radius: 7px; box-shadow: 0 4px 14px #0008; white-space: nowrap; }
+#multi-bar[hidden] { display: none; }
+#multi-bar button { padding: 2px 8px; font-size: 12px; }
+#multi-bar button.x { padding: 2px 6px; opacity: .7; }
 .label-tools { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted); flex: none; }
 .label-tools input { width: 90px; }
 #img-wrap { position: relative; flex: 1; background: #07090c; overflow: hidden; }
