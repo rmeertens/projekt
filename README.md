@@ -14,6 +14,7 @@ The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2
 - **Faster marking**: *Auto-propose lines* finds straight light/dark edges (both sides of each painted line) in each camera's ground projection, refines them sub-pixel in the original image and pairs those seen by two or more cameras; *✎ Draw line* lets you drag a line in the bird's-eye view, which is added to every camera that sees it and snapped to the nearest edge (the same side in every camera). Images can be shown raw or **rectified** (undistorted, toggle or `R`). Lines drawn in the image also snap to edges; every drag adds a new line (labelled like another camera's line on the same paint, else with the next free label), so you can mark several in a row (⌘Z / Ctrl+Z undoes any line change, ⇧⌘Z / Ctrl+Y redoes; after drawing, a *Same line as L3?* bar pairs the new line with a nearby line of another camera in one click or Enter); click a line (in the image, the 2D/3D view or the table) to rename, snap, adjust its ends, move (Alt-drag), nudge or delete it. **Pairing** lines across cameras: the selected line's bar lists the closest lines of other cameras (one click pairs, *Unpair* splits); or click another camera's dashed line in the image while a line is selected; or Shift-click a line in the 2D/3D view to give it the selected line's label.
 - **Show / hide cameras** individually, all at once, or solo (Alt-click); hidden cameras' lines are left out of the views, the table and auto-calibration.
 - **Auto-calibrate / Auto-align** (Align tab): pick the reference by making cameras *fixed* (🔒) or *adjusted* (↻). *Auto-calibrate* uses the lines that are already paired (same label in two or more cameras) and turns the adjusted cameras (yaw/pitch/roll by default, optionally x/y/z) until those lines coincide on the ground, with a robust least-squares fit; the lines are not changed. *Auto-align ⟳* needs no lines: it finds and pairs painted lines itself, auto-calibrates, and repeats three times with a tighter pairing distance (40 → 20 → 10 cm). *Undo calibration* puts the cameras back; *Only find lines* (Auto-propose) adds the auto lines without moving cameras. `?lock=front,rear` fixes cameras from the URL.
+- **Sequences** (several shots while driving, with odometry): add a `frames` list to the calibration, one entry per moment with the vehicle pose and that moment's images (below). The camera calibration stays relative to the vehicle; each frame places the whole rig with its pose. Step through frames with ◀ ▶ or `[` `]` (the views move along), compare two frames in the Preview tab (*vs frame*: fade or difference between the two surround views, all cameras at once), and mark or auto-find lines in any frame: lines of the same paint in different frames pair like lines of different cameras, also for the same camera, so auto-calibration and auto-align use every frame. Try the *demo sequence* link in the Data panel (`?demo=seq`).
 - **Adjust** each camera's yaw/pitch/roll/xyz and fx/fy/cx/cy with sliders, then **download the calibration** with the changes written back in your own format (matrix stays a matrix, quaternion a quaternion, rpy stays rpy, K stays K).
 
 ## Starter kit
@@ -46,6 +47,24 @@ The page has four tabs (keys `1`–`4`): **Preview** (the ground projection in 2
 ```
 
 The calibration format is documented under "How it works" in the app; `examples/starter-kit/calibration.json` is a complete example.
+
+### Sequences (frames with odometry)
+
+```json
+{
+  "cameras": [ { "name": "front", "image": "t0/front.jpg", "extrinsics": { ... camera -> vehicle ... }, ... } ],
+  "frames": [
+    { "name": "t0", "pose": { "position": [0, 0, 0], "yaw_deg": 0 },  "images": { "front": "t0/front.jpg", "left": "t0/left.jpg" } },
+    { "name": "t1", "pose": { "position": [2.0, 0.1, 0], "yaw_deg": 2.5 }, "images": { "front": "t1/front.jpg", "left": "t1/left.jpg" } }
+  ]
+}
+```
+
+- The cameras' extrinsics are relative to the vehicle (rig). Each frame's `pose` maps vehicle → world (odometry), as a 4×4 `matrix`, or `position` plus any rotation the extrinsics accept (`quaternion_wxyz`, `rpy_deg`, `rotation_matrix`, ...) or just `yaw_deg`; `"type": "world_to_rig"` for the inverse. Axes follow `world_up`.
+- Poses are made relative to the first frame, so odometry in any world (even UTM) works; the ground is `z = ground_height` in the first frame's vehicle frame.
+- `images` maps camera → file, matched by path (`t1/front.jpg`), so every frame can use the same file names in its own folder. Drop the whole folder or a zip.
+- Lines carry the frame they were marked in: `{ "camera": "front", "frame": "t1", "label": "L1", "a": [...], "b": [...] }` (no `frame`: the first one).
+- Downloads and share links keep the frames; a shared link includes every frame's images.
 
 ## Development
 

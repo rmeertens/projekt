@@ -1,7 +1,7 @@
 // Auto-calibration: adjust the nudges of unlocked cameras so that lines with the
 // same label project onto the same ground line. Levenberg-Marquardt with a Huber
 // loss and a weak prior that keeps weakly constrained parameters near their start.
-import { nudgedPose, unprojectCam } from './camera.js';
+import { nudgedPose, unprojectCam, poseInFrame } from './camera.js';
 
 export const PARAMS = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
 const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2 }; // prior scale (deg / m)
@@ -49,11 +49,13 @@ function solve(A, b) {
 
 /**
  * cams:  [{ cam, locked }]  (cam has baseR, baseC, nudge, intrinsics)
- * lines: [{ camera, label, a:[u,v], b:[u,v] }]
+ * lines: [{ camera, label, a:[u,v], b:[u,v], frame? }]
  * free:  { yaw: true, pitch: true, ... } which nudges may change
+ * frameOf: line -> rig->world pose {R, t} of the line's frame (sequences), or null
+ *          (a line whose frame is unknown is skipped: return undefined)
  * returns { ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
  */
-export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60 }) {
+export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null }) {
   const freeKeys = PARAMS.filter((k) => free[k]);
   if (!freeKeys.length) return { ok: false, message: 'Select at least one parameter to optimise.' };
   const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
@@ -61,9 +63,10 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
   const obs = [];
   for (const l of lines) {
     const i = idxOf.get(l.camera);
-    if (i == null) continue;
+    const F = frameOf(l);
+    if (i == null || F === undefined) continue;
     const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = unprojectCam(cams[i].cam, l.b[0], l.b[1]);
-    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb });
+    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F });
   }
   const byLabel = new Map();
   for (const o of obs) { if (!byLabel.has(o.label)) byLabel.set(o.label, []); byLabel.get(o.label).push(o); }
@@ -71,7 +74,7 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
   for (const list of byLabel.values()) {
     for (let p = 0; p < list.length; p++) for (let q = p + 1; q < list.length; q++) {
       const A = list[p], B = list[q];
-      if (A.cam === B.cam) continue;
+      if (A.cam === B.cam && A.F === B.F) continue; // the same camera in two frames is a valid pair
       if (cams[A.cam].locked && cams[B.cam].locked) continue;
       pairs.push([A, B]);
     }
@@ -92,21 +95,30 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
   for (const i of movable) for (const k of freeKeys) slots.push({ i, k });
   const x0 = slots.map(({ i, k }) => cams[i].cam.nudge[k]);
   const poseCache = new Map();
-  const pose = (i, x) => {
+  // pose of camera i on the rig
+  const rigPose = (i, x) => {
+    const cam = cams[i].cam;
     if (cams[i].locked || !movable.includes(i)) {
-      if (!poseCache.has(i)) poseCache.set(i, { R: cams[i].cam.R, C: cams[i].cam.C });
+      if (!poseCache.has(i)) poseCache.set(i, { R: cam.rigR ?? cam.R, C: cam.rigC ?? cam.C });
       return poseCache.get(i);
     }
-    const n = { ...cams[i].cam.nudge };
+    const n = { ...cam.nudge };
     slots.forEach((s, j) => { if (s.i === i) n[s.k] = x[j]; });
-    return nudgedPose(cams[i].cam.baseR, cams[i].cam.baseC, n);
+    return nudgedPose(cam.baseR, cam.baseC, n);
   };
   const residuals = (x) => {
-    const P = new Map();
-    const get = (i) => { if (!P.has(i)) P.set(i, pose(i, x)); return P.get(i); };
+    const P = new Map(), W = new Map();
+    const get = (o) => {
+      if (!P.has(o.cam)) P.set(o.cam, rigPose(o.cam, x));
+      if (!o.F) return P.get(o.cam);
+      let m = W.get(o.F);
+      if (!m) W.set(o.F, (m = new Map()));
+      if (!m.has(o.cam)) { const p = P.get(o.cam); m.set(o.cam, poseInFrame(p.R, p.C, o.F)); }
+      return m.get(o.cam);
+    };
     const r = [];
     for (const [A, B] of pairs) {
-      const pa = get(A.cam), pb = get(B.cam);
+      const pa = get(A), pb = get(B);
       const a0 = groundPoint(A.ra, pa.R, pa.C, groundZ), a1 = groundPoint(A.rb, pa.R, pa.C, groundZ);
       const b0 = groundPoint(B.ra, pb.R, pb.C, groundZ), b1 = groundPoint(B.rb, pb.R, pb.C, groundZ);
       if (!a0 || !a1 || !b0 || !b1) { r.push(1, 1, 1, 1); continue; } // pushed far off: strongly penalised

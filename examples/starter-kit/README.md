@@ -62,6 +62,19 @@ Not sure which convention your data uses? `reference/all_formats.json` describes
 
 **Quick sanity check**: switch on *ground grid in images* (Settings tab). The grid lines must lie flat on the road in every image. If they are upside down, mirrored or pointing at the sky, the camera frame or the extrinsics type is wrong.
 
+### Sequences (several shots with odometry)
+
+Recorded while driving? Keep one set of extrinsics per camera **relative to the vehicle**, and add a `frames` list with the vehicle pose (vehicle → world, from odometry) and that moment's images:
+
+```json
+"frames": [
+  { "name": "t0", "pose": { "position": [0, 0, 0], "yaw_deg": 0 },     "images": { "front": "t0/front.jpg", "rear": "t0/rear.jpg" } },
+  { "name": "t1", "pose": { "position": [2.0, 0.1, 0], "yaw_deg": 2.5 }, "images": { "front": "t1/front.jpg", "rear": "t1/rear.jpg" } }
+]
+```
+
+`pose` takes a 4×4 `matrix`, or `position` plus any rotation listed above (or just `yaw_deg`). Poses are taken relative to the first frame, so any odometry origin works. Images are matched by path, so each frame can have its own folder with the same file names. In the app, step through frames with ◀ ▶ (or `[` `]`), compare two frames with *vs frame* in the Preview tab, and mark lines in any frame: the same paint in two frames pairs like two cameras. The *demo sequence* link on the page (`?demo=seq`) shows a 3-frame example.
+
 ## 3. Share it
 
 - **Hosted**: put the folder anywhere that serves files with CORS (e.g. a GitHub repo) and open

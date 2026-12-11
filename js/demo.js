@@ -2,8 +2,17 @@
 // pinhole camera on a road with lane lines, parking slots, a crosswalk and
 // calibration checkerboards. Images are rendered from the TRUE calibration; the
 // calibration handed to the tool has a small error in the left camera.
+// buildDemo({ sequence: true }) drives the car along the road: three frames with
+// odometry (rig -> world poses) and a full set of images each.
 
-import { parseCalibration, unprojectCam, worldToPixel, inImage, M3, DEG } from './camera.js';
+import { parseCalibration, unprojectCam, worldToPixel, inImage, poseInFrame, M3, DEG } from './camera.js';
+
+// the sequence: the car moves forward and drifts a little to the left while turning
+export const DEMO_FRAMES = [
+  { name: 't0', pose: { position: [0, 0, 0], yaw_deg: 0 } },
+  { name: 't1', pose: { position: [2.0, 0.12, 0], yaw_deg: 2.5 } },
+  { name: 't2', pose: { position: [4.0, 0.35, 0], yaw_deg: 5 } },
+];
 
 const FISHEYE = (name, t, rpy) => ({
   name, image: `${name}.png`, width: 960, height: 640,
@@ -54,6 +63,8 @@ const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 const band = (d, hw, a) => clamp01((hw - Math.abs(d)) / a + 0.5);
 const box = (x, y, x0, x1, y0, y1, ax, ay) => Math.min(clamp01((x - x0) / ax + 0.5), clamp01((x1 - x) / ax + 0.5), clamp01((y - y0) / ay + 0.5), clamp01((y1 - y) / ay + 0.5));
 
+// the car's footprint (in the frame's rig coordinates) is drawn where the car is
+let carPose = { c: 1, s: 0, x: 0, y: 0 };
 function ground(x, y, ax, ay) {
   // asphalt
   const n = 0.045 * vnoise(x * 2.3, y * 2.3) + 0.03 * vnoise(x * 11, y * 11) + 0.02 * hash(Math.floor(x * 40), Math.floor(y * 40));
@@ -94,7 +105,10 @@ function ground(x, y, ax, ay) {
     }
   }
   // the car itself (seen as a dark shape at the image borders)
-  paint(box(x, y, -2.45, 2.5, -1.0, 1.0, ax, ay), 0.1, 0.12, 0.16);
+  {
+    const dx = x - carPose.x, dy = y - carPose.y;
+    paint(box(carPose.c * dx + carPose.s * dy, -carPose.s * dx + carPose.c * dy, -2.45, 2.5, -1.0, 1.0, ax, ay), 0.1, 0.12, 0.16);
+  }
   return [r, g, b];
 }
 
@@ -156,7 +170,7 @@ function renderCamera(cam) {
 }
 
 // Visible part (longest run) of a ground segment in a camera image
-function visibleRun(cam, a, b, maxRange) {
+function visibleRun(cam, a, b, maxRange, car = { c: 1, s: 0, x: 0, y: 0 }) {
   const N = 200;
   let best = null, cur = null;
   for (let i = 0; i <= N; i++) {
@@ -164,7 +178,7 @@ function visibleRun(cam, a, b, maxRange) {
     const P = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, 0];
     const px = worldToPixel(cam, P);
     const ok = px && inImage(cam, px, -25) && Math.hypot(P[0] - cam.C[0], P[1] - cam.C[1]) < maxRange &&
-      !(Math.abs(P[0]) < 2.6 && Math.abs(P[1]) < 1.1);
+      !(Math.abs(car.c * (P[0] - car.x) + car.s * (P[1] - car.y)) < 2.6 && Math.abs(-car.s * (P[0] - car.x) + car.c * (P[1] - car.y)) < 1.1);
     if (ok) {
       if (!cur) cur = { t0: t, t1: t, p0: px, p1: px };
       cur.t1 = t; cur.p1 = px;
@@ -176,32 +190,48 @@ function visibleRun(cam, a, b, maxRange) {
   return len > 1.2 ? best : null;
 }
 
-export function buildDemo() {
-  const truth = parseCalibration({ cameras: TRUE_CAMS });
+export function buildDemo({ sequence = false } = {}) {
+  const truth = parseCalibration({ cameras: TRUE_CAMS, ...(sequence ? { frames: DEMO_FRAMES } : {}) });
+  const frames = sequence ? truth.frames : [{ name: '', R: M3.I(), t: [0, 0, 0] }];
   const images = {};
-  for (const cam of truth.cameras) images[cam.image] = renderCamera(cam);
-
-  // annotations from the true calibration (shrunk a bit so endpoints sit inside the paint)
   const lines = [];
-  for (const seg of DEMO_SEGMENTS) {
-    const found = [];
-    for (const cam of truth.cameras) {
-      const run = visibleRun(cam, seg.a, seg.b, cam.model === 'pinhole' ? 22 : 9);
-      if (!run) continue;
-      const shrink = (t0, t1, k) => t0 + (t1 - t0) * k;
-      const ta = shrink(run.t0, run.t1, 0.06), tb = shrink(run.t0, run.t1, 0.94);
-      const P = (t) => [seg.a[0] + (seg.b[0] - seg.a[0]) * t, seg.a[1] + (seg.b[1] - seg.a[1]) * t, 0];
-      found.push({ camera: cam.name, label: seg.label, a: worldToPixel(cam, P(ta)), b: worldToPixel(cam, P(tb)) });
+  for (const f of frames) {
+    // the cameras where they are in this frame
+    const cams = truth.cameras.map((cam) => ({ ...cam, ...poseInFrame(cam.rigR, cam.rigC, f) }));
+    const car = { c: f.R[0], s: f.R[3], x: f.t[0], y: f.t[1] };
+    carPose = car;
+    const file = (cam) => (sequence ? `${f.name}/${cam.image}` : cam.image);
+    for (const cam of cams) images[file(cam)] = renderCamera(cam);
+    carPose = { c: 1, s: 0, x: 0, y: 0 };
+    // annotations from the true calibration (shrunk a bit so endpoints sit inside the paint)
+    for (const seg of DEMO_SEGMENTS) {
+      const found = [];
+      for (const cam of cams) {
+        const run = visibleRun(cam, seg.a, seg.b, cam.model === 'pinhole' ? 22 : 9, car);
+        if (!run) continue;
+        const shrink = (t0, t1, k) => t0 + (t1 - t0) * k;
+        const ta = shrink(run.t0, run.t1, 0.06), tb = shrink(run.t0, run.t1, 0.94);
+        const P = (t) => [seg.a[0] + (seg.b[0] - seg.a[0]) * t, seg.a[1] + (seg.b[1] - seg.a[1]) * t, 0];
+        found.push({ camera: cam.name, label: seg.label, a: worldToPixel(cam, P(ta)), b: worldToPixel(cam, P(tb)), ...(sequence ? { frame: f.name } : {}) });
+      }
+      if (found.length >= 2 || sequence) lines.push(...found);
     }
-    if (found.length >= 2) lines.push(...found);
   }
-  for (const l of lines) { l.a = l.a.map((v) => Math.round(v * 10) / 10); l.b = l.b.map((v) => Math.round(v * 10) / 10); }
+  // a single camera's line pairs with nothing: drop labels seen only once
+  const count = new Map();
+  for (const l of lines) count.set(l.label, (count.get(l.label) || 0) + 1);
+  const kept = lines.filter((l) => count.get(l.label) >= 2);
+  for (const l of kept) { l.a = l.a.map((v) => Math.round(v * 10) / 10); l.b = l.b.map((v) => Math.round(v * 10) / 10); }
 
   // calibration handed to the user: left camera is off by 1.5 deg yaw and 1 deg pitch
   const calib = JSON.parse(JSON.stringify({ world_up: 'z', ground_height: 0, cameras: TRUE_CAMS }));
   const left = calib.cameras.find((c) => c.name === 'left');
   left.extrinsics.rpy_deg = [0, 47, 91.5];
-  return { calib, images, lines };
+  if (sequence) {
+    for (const c of calib.cameras) c.image = `t0/${c.image}`;
+    calib.frames = DEMO_FRAMES.map((f) => ({ ...f, images: Object.fromEntries(TRUE_CAMS.map((c) => [c.name, `${f.name}/${c.image}`])) }));
+  }
+  return { calib, images, lines: kept };
 }
 
 export { M3, DEG };

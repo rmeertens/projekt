@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
-  worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3,
+  worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
 } from './camera.js';
 import { imageRGBA, luminance, groundRaster, edgePoints, detectSegments, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
 import { autoCalibrate, PARAMS } from './optimize.js';
@@ -17,11 +17,15 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 // ---------------------------------------------------------------- state
+function implicitFrame() { return { name: '', R: [1, 0, 0, 0, 1, 0, 0, 0, 1], t: [0, 0, 0], images: {}, implicit: true }; }
 const state = {
   cams: [], // {cam, color, visible, imageKey, texture, open}
   images: new Map(), // key -> {name, source, width, height}
   assign: {}, // camera name -> image key (manual)
-  lines: [], // {camera, label, a:[u,v], b:[u,v]}
+  lines: [], // {camera, label, a:[u,v], b:[u,v], frame?}  (frame: frame name; none = the first frame)
+  frames: [implicitFrame()], // sequence: [{name, R, t, images}] rig -> world poses (see camera.js); one implicit frame without
+  frame: 0, // current frame
+  cmpFrame: -1, // frame compared with the current one in the preview (-1: none)
   selectedLabel: null,
   selectedLine: null,
   activeCam: 0,
@@ -166,10 +170,13 @@ new ResizeObserver(() => { layoutPanes(); requestRender(); }).observe(viewport);
 
 // ---------------------------------------------------------------- scene content
 function sceneBounds() {
-  const cams = state.cams.map((c) => c.cam);
-  if (!cams.length) return { cx: 0, cy: 0, ext: 20 };
+  if (!state.cams.length) return { cx: 0, cy: 0, ext: 20 };
   let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
-  for (const c of cams) { x0 = Math.min(x0, c.C[0]); x1 = Math.max(x1, c.C[0]); y0 = Math.min(y0, c.C[1]); y1 = Math.max(y1, c.C[1]); }
+  // every camera in every frame of a sequence
+  for (const f of state.frames.length ? state.frames : [null]) for (const { cam } of state.cams) {
+    const C = f ? poseInFrame(cam.rigR, cam.rigC, f).C : cam.C;
+    x0 = Math.min(x0, C[0]); x1 = Math.max(x1, C[0]); y0 = Math.min(y0, C[1]); y1 = Math.max(y1, C[1]);
+  }
   return { cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, ext: Math.max(x1 - x0, y1 - y0) + 2 * state.settings.maxRange };
 }
 
@@ -254,11 +261,42 @@ function rebuildFrustums() {
     dot.position.set(...cam.C);
     frustumObj.add(dot);
   }
+  // a sequence: the rig's path through the frames, the current frame marked
+  if (multiFrame()) {
+    const g = state.settings.groundZ + 0.03;
+    const path = [];
+    state.frames.forEach((f, k) => { if (k) path.push(...state.frames[k - 1].t.slice(0, 2), g, f.t[0], f.t[1], g); });
+    const pg = new THREE.BufferGeometry();
+    pg.setAttribute('position', new THREE.Float32BufferAttribute(path, 3));
+    frustumObj.add(new THREE.LineSegments(pg, new THREE.LineBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.7 })));
+    state.frames.forEach((f, k) => {
+      const cur = k === state.frame, cmp = k === state.cmpFrame && comparing();
+      const m = new THREE.Mesh(new THREE.SphereGeometry(L * (cur ? 0.14 : 0.08), 12, 8), new THREE.MeshBasicMaterial({ color: cur ? 0xffffff : cmp ? 0xffca3a : 0x8b96a8 }));
+      m.position.set(f.t[0], f.t[1], g);
+      frustumObj.add(m);
+    });
+  }
   requestRender();
 }
 
+// what the ground shader projects: the cameras in the current frame, and when comparing
+// frames, the shown cameras in the current frame (group 0) and in the compared frame (group 1)
+function groundInstances() {
+  if (!comparing()) return state.cams.map((c) => ({ cam: c.cam, texture: c.texture, color: c.color, visible: c.visible, group: 0 }));
+  const shown = state.cams.filter((c) => c.visible);
+  const a = shown.map((c) => ({ cam: c.cam, texture: c.texture, color: c.color, visible: true, group: 0 }));
+  const b = shown.map((c) => {
+    const key = c.frameKeys?.[state.cmpFrame];
+    return { cam: camAt(c, state.cmpFrame), texture: key ? textureFor(key) : null, color: c.color, visible: true, group: 1 };
+  });
+  const half = Math.floor(MAX_CAMS / 2);
+  return [...a.slice(0, half), ...b.slice(0, half)];
+}
+const comparing = () => state.cmpFrame >= 0 && state.cmpFrame !== state.frame && state.cmpFrame < state.frames.length;
+
 function refreshMaterial() {
-  const n = Math.min(state.cams.length, MAX_CAMS);
+  const inst = groundInstances();
+  const n = Math.min(inst.length, MAX_CAMS);
   const needed = n === 0 ? 'basic' : `shader${n}`;
   if (groundMat.userData.kind !== needed) {
     groundMat.dispose();
@@ -266,7 +304,7 @@ function refreshMaterial() {
     groundMat.userData.kind = needed;
     ground.material = groundMat;
   }
-  updateGroundMaterial(groundMat, state.cams.slice(0, n), state.settings);
+  updateGroundMaterial(groundMat, inst.slice(0, n), { ...state.settings, groups: comparing() });
   requestRender();
 }
 
@@ -290,14 +328,34 @@ function fitViews() {
 function camByName(name) { return state.cams.find((c) => c.cam.name === name); }
 // lines of cameras that are switched on in the camera list (hidden cameras' lines are
 // kept, just not drawn, compared or used for auto-calibration)
-function shownLines() { return state.lines.filter((l) => camByName(l.camera)?.visible); }
+function shownLines() { return state.lines.filter((l) => camByName(l.camera)?.visible && frameIdx(l) >= 0); }
+
+// ---- sequences: a line belongs to one camera in one frame
+const multiFrame = () => state.frames.length > 1;
+// index of a line's frame (no frame: the first one), -1 if the sequence has no such frame
+function frameIdx(l) { return l.frame == null || l.frame === '' ? 0 : state.frames.findIndex((f) => f.name === l.frame); }
+const frameName = (k = state.frame) => state.frames[k]?.name || undefined; // stored on new lines
+const inCurFrame = (l) => frameIdx(l) === state.frame;
+const sameSlot = (p, q) => p.camera === q.camera && frameIdx(p) === frameIdx(q);
+// the active camera in the current frame (the image the annotator shows)
+const isActiveSlot = (l) => l.camera === activeEntry()?.cam.name && inCurFrame(l);
+// "a, b, c +4 more"
+const shortList = (xs, n = 4) => (xs.length <= n ? xs.join(', ') : `${xs.slice(0, n - 1).join(', ')} +${xs.length - n + 1} more`);
+// "front", or "front@t1" in a sequence
+function lineTag(l) { return multiFrame() ? `${l.camera}@${state.frames[frameIdx(l)]?.name ?? l.frame}` : l.camera; }
+// a camera posed in frame k (the camera itself for the current frame)
+function camAt(c, k = state.frame) {
+  if (k === state.frame || !state.frames[k]) return c.cam;
+  return { ...c.cam, framePose: state.frames[k], ...poseInFrame(c.cam.rigR, c.cam.rigC, state.frames[k]) };
+}
 
 function groundSeg(line) {
-  const c = camByName(line.camera);
-  if (!c) return null;
+  const c = camByName(line.camera), k = frameIdx(line);
+  if (!c || k < 0) return null;
+  const cam = camAt(c, k);
   const g = state.settings.groundZ;
-  const A = pixelToGround(c.cam, line.a[0], line.a[1], g);
-  const B = pixelToGround(c.cam, line.b[0], line.b[1], g);
+  const A = pixelToGround(cam, line.a[0], line.a[1], g);
+  const B = pixelToGround(cam, line.b[0], line.b[1], g);
   return A && B ? [A, B] : null;
 }
 
@@ -319,7 +377,7 @@ function computeResults() {
       let m = null;
       if (A.seg && B.seg) m = compareSegments(A.seg, B.seg);
       const pass = m ? m.angle <= s.thrAngle && m.maxDist <= s.thrDist : null;
-      pairs.push({ a: A.line.camera, b: B.line.camera, m, pass, noGround: !A.seg || !B.seg });
+      pairs.push({ a: lineTag(A.line), b: lineTag(B.line), ca: A.line.camera, cb: B.line.camera, m, pass, noGround: !A.seg || !B.seg });
     }
     const status = pairs.length === 0 ? 'single' : pairs.some((p) => p.pass === false) ? 'fail' : pairs.some((p) => p.pass === null) ? 'na' : 'pass';
     out.push({ label, segs, pairs, status });
@@ -381,10 +439,10 @@ function drawOverlay(rects, dpr) {
       const A = [seg[0][0], seg[0][1], g], B = [seg[1][0], seg[1][1], g];
       const s = projSeg(A, B, cam, r);
       if (!s) continue;
-      const sel = state.selectedLabel === l.label;
-      ctx.strokeStyle = '#000a'; ctx.lineWidth = sel ? 6 : 4.5; ctx.lineCap = 'round';
+      const sel = state.selectedLabel === l.label, other = !inCurFrame(l); // other frames: thinner
+      ctx.strokeStyle = '#000a'; ctx.lineWidth = sel ? 6 : other ? 3.5 : 4.5; ctx.lineCap = 'round';
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
-      ctx.strokeStyle = c.color; ctx.lineWidth = sel ? 3.5 : 2.2;
+      ctx.strokeStyle = c.color; ctx.lineWidth = sel ? 3.5 : other ? 1.4 : 2.2;
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
       if (!labelPos[l.label]) labelPos[l.label] = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
     }
@@ -399,6 +457,11 @@ function drawOverlay(rects, dpr) {
         const p = projPt(c.cam.C, cam, r);
         if (p) tag(ctx, c.cam.name, p[0], p[1] - 14, c.color, '#0b0d12cc');
       }
+      if (multiFrame() && state.settings.frustums) state.frames.forEach((f, i) => {
+        if (i === state.frame) return;
+        const p = projPt([f.t[0], f.t[1], state.settings.groundZ], cam, r);
+        if (p) tag(ctx, f.name, p[0], p[1] + 14, i === state.cmpFrame && comparing() ? '#ffca3a' : '#8b96a8', '#0b0d12aa');
+      });
     }
     // line being drawn on the bird's-eye view
     if (k === '2d' && state.bevDraw) {
@@ -461,50 +524,94 @@ for (const [id, cam] of [['pane2d', cam2d], ['pane3d', cam3d]]) {
 function baseName(s) { return String(s).split(/[\\/?#]/).filter(Boolean).pop()?.toLowerCase() || ''; }
 function stem(s) { return baseName(s).replace(/\.[^.]+$/, ''); }
 
+// an image key for a file reference: the same path, a path ending in it, or the only
+// image with that file name
+function findImageKey(ref, keys, skip = new Set()) {
+  const norm = (k) => String(k).replace(/\\/g, '/').replace(/^\.\//, '').toLowerCase();
+  const r = norm(ref);
+  const pool = keys.filter((k) => !skip.has(k));
+  const hit = pool.find((k) => norm(k) === r) || pool.find((k) => norm(k).endsWith('/' + r) || r.endsWith('/' + norm(k)));
+  if (hit) return hit;
+  const same = pool.filter((k) => baseName(k) === baseName(r));
+  return same.length === 1 ? same[0] : null;
+}
+const assignKey = (name, k) => (k ? `${name}@${state.frames[k]?.name}` : name);
+
+// camera -> image key, per frame. A frame's "images" are used first; the first frame also
+// takes the camera's own "image", an image named after the camera, or (single frame) any
+// image left over, in order.
 function matchImages() {
   const keys = [...state.images.keys()];
+  const per = state.frames.map(() => ({}));
   const used = new Set();
-  const result = {};
+  state.frames.forEach((f, k) => {
+    for (const c of state.cams) {
+      const name = c.cam.name, manual = state.assign[assignKey(name, k)];
+      if (manual && state.images.has(manual)) { per[k][name] = manual; used.add(manual); continue; }
+      const ref = f.images?.[name];
+      const key = ref ? findImageKey(ref, keys, used) : null;
+      if (key) { per[k][name] = key; used.add(key); }
+    }
+  });
   for (const c of state.cams) {
     const name = c.cam.name;
-    if (state.assign[name] && state.images.has(state.assign[name])) { result[name] = state.assign[name]; used.add(state.assign[name]); continue; }
-    const want = c.cam.image;
+    if (per[0][name]) continue;
+    const want = c.cam.image, free = keys.filter((x) => !used.has(x));
     let k = null;
-    if (want) k = keys.find((x) => baseName(x) === baseName(want)) || keys.find((x) => stem(x) === stem(want));
-    if (!k) k = keys.find((x) => stem(x) === name.toLowerCase());
-    if (k && !used.has(k)) { result[name] = k; used.add(k); }
+    if (want) k = free.find((x) => baseName(x) === baseName(want)) || free.find((x) => stem(x) === stem(want));
+    if (!k) k = free.find((x) => stem(x) === name.toLowerCase());
+    if (k) { per[0][name] = k; used.add(k); }
   }
   // fall back on order for the rest
-  const free = keys.filter((k) => !used.has(k));
-  for (const c of state.cams) if (!result[c.cam.name] && free.length) result[c.cam.name] = free.shift();
-  return result;
+  if (!multiFrame()) {
+    const free = keys.filter((k) => !used.has(k));
+    for (const c of state.cams) if (!per[0][c.cam.name] && free.length) per[0][c.cam.name] = free.shift();
+  }
+  return per;
+}
+
+// one texture per image, shared by every frame and camera that shows it
+const texCache = new Map(); // image key -> {source, texture}
+function textureFor(key) {
+  const im = state.images.get(key);
+  if (!im) return null;
+  let t = texCache.get(key);
+  if (t && t.source !== im.source) { t.texture.dispose(); t = null; }
+  if (!t) {
+    const tex = new THREE.Texture(im.source);
+    tex.anisotropy = maxAniso;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.needsUpdate = true;
+    texCache.set(key, (t = { source: im.source, texture: tex }));
+  }
+  return t.texture;
 }
 
 function bindImages() {
-  const match = matchImages();
-  for (const c of state.cams) {
-    const key = match[c.cam.name] || null;
-    const im = key ? state.images.get(key) : null;
-    if (c.imageKey !== key || c.imageSource !== im?.source || (key && !c.texture)) {
-      c.texture?.dispose();
-      c.texture = null;
-      c.imageKey = key;
-      c.imageSource = im?.source;
-      if (im) {
-        const tex = new THREE.Texture(im.source);
-        tex.anisotropy = maxAniso;
-        tex.minFilter = THREE.LinearMipmapLinearFilter;
-        tex.needsUpdate = true;
-        c.texture = tex;
-      }
-    }
-    c.imgWarn = im ? fitToImage(c.cam, im.width, im.height) : null;
-  }
-  renderUnmatched(match);
+  const per = matchImages();
+  for (const [key, t] of texCache) if (!state.images.has(key)) { t.texture.dispose(); texCache.delete(key); }
+  for (const c of state.cams) c.frameKeys = per.map((m) => m[c.cam.name] || null);
+  applyFrame();
+  renderUnmatched(per);
 }
 
-function renderUnmatched(match) {
-  const used = new Set(Object.values(match));
+// pose every camera in the current frame and show that frame's images
+function applyFrame() {
+  const f = state.frames[state.frame];
+  for (const c of state.cams) {
+    const key = c.frameKeys?.[state.frame] ?? null;
+    const im = key ? state.images.get(key) : null;
+    c.imageKey = key;
+    c.imageSource = im?.source;
+    c.texture = im ? textureFor(key) : null;
+    c.imgWarn = im ? fitToImage(c.cam, im.width, im.height) : null;
+    c.cam.framePose = f && !f.implicit ? f : null;
+    applyNudge(c.cam);
+  }
+}
+
+function renderUnmatched(per) {
+  const used = new Set(per.flatMap((m) => Object.values(m)));
   const free = [...state.images.keys()].filter((k) => !used.has(k));
   $('unmatched').innerHTML = free.length && state.cams.length
     ? `<div class="msg"><span class="warn">${free.length} image(s) not assigned to a camera:</span></div>` + free.map((k) => `<div class="um"><span title="${esc(k)}">${esc(k)}</span></div>`).join('')
@@ -524,24 +631,26 @@ function applyCalibration({ keepNudges = false, refit = true } = {}) {
     return false;
   }
   const old = Object.fromEntries(state.cams.map((c) => [c.cam.name, c]));
+  const oldFrame = state.frames[state.frame]?.name, oldCmp = state.frames[state.cmpFrame]?.name;
+  state.frames = parsed.frames.length ? parsed.frames : [implicitFrame()];
+  state.frame = Math.max(0, state.frames.findIndex((f) => f.name === oldFrame));
+  state.cmpFrame = state.frames.findIndex((f) => f.name === oldCmp && oldCmp !== oldFrame);
   state.cams = parsed.cameras.map((cam, i) => {
     const prev = old[cam.name];
     if (keepNudges && prev) { cam.nudge = { ...prev.cam.nudge }; cam.intrNudge = { ...prev.cam.intrNudge }; applyNudge(cam); }
     const locked = state.pendingLocked ? state.pendingLocked.has(cam.name) : !!prev?.locked;
-    return { cam, color: COLORS[i % COLORS.length], visible: prev ? prev.visible : true, locked, imageKey: null, texture: null, open: prev?.open || false };
+    return { cam, color: COLORS[i % COLORS.length], visible: prev ? prev.visible : true, locked, imageKey: null, texture: null, frameKeys: [], open: prev?.open || false };
   });
-  for (const p of Object.values(old)) p.texture?.dispose();
   state.pendingLocked = null;
   state.calibRootText = text;
   state.settings.groundZ = parsed.groundHeight;
   $('set-ground').value = parsed.groundHeight;
   state.activeCam = Math.min(state.activeCam, Math.max(0, state.cams.length - 1));
   bindImages();
-  for (const c of state.cams) applyNudge(c.cam);
   const warn = [...parsed.warnings];
   if (state.cams.length > MAX_CAMS) warn.push(`only the first ${MAX_CAMS} cameras are projected on the ground`);
   msg.className = 'msg ok';
-  msg.innerHTML = `✓ ${state.cams.length} camera(s) loaded` + warn.map((w) => `<span class="warn">⚠ ${esc(w)}</span>`).join('');
+  msg.innerHTML = `✓ ${state.cams.length} camera(s)${multiFrame() ? `, ${state.frames.length} frames` : ''} loaded` + warn.map((w) => `<span class="warn">⚠ ${esc(w)}</span>`).join('');
   try { localStorage.setItem('projekt.calib', text); } catch {}
   updateAll({ refit });
   return true;
@@ -557,10 +666,71 @@ function updateAll({ refit = false } = {}) {
   renderCamList();
   renderAbSelects();
   renderTabs();
+  renderFrameUI();
   if (refit) { fitViews(); fitImageView(); }
   updateResults();
   drawImage();
 }
+
+// ---- sequences: step through the frames
+function setFrame(k, { follow = true } = {}) {
+  k = Math.max(0, Math.min(state.frames.length - 1, k));
+  if (k === state.frame || !state.cams.length) { renderFrameUI(); return; }
+  hideSameBar();
+  const before = state.frames[state.frame], after = state.frames[k];
+  state.frame = k;
+  if (state.selectedLine && !inCurFrame(state.selectedLine)) state.selectedLine = null;
+  applyFrame();
+  // the 2D / 3D views move along with the vehicle
+  if (follow && before && after) {
+    const d = [after.t[0] - before.t[0], after.t[1] - before.t[1], 0];
+    for (const [cam, ctl] of [[cam2d, controls2d], [cam3d, controls3d]]) {
+      cam.position.x += d[0]; cam.position.y += d[1]; ctl.target.x += d[0]; ctl.target.y += d[1]; ctl.update();
+    }
+  }
+  refreshMaterial(); rebuildFrustums();
+  renderTabs(); renderFrameUI(); updateBlendUI(); renderGroups();
+  updateResults(); drawImage(); requestRender();
+  clearTimeout(movedTimer);
+  movedTimer = setTimeout(updateCamBadges, 80);
+}
+function setCmpFrame(k) {
+  state.cmpFrame = k;
+  refreshMaterial(); renderFrameUI(); updateBlendUI(); requestRender();
+}
+// the frame pickers (preview bar, annotator): ◀ t1 (2 / 5) ▶, and "compare with"
+function renderFrameUI() {
+  const on = multiFrame();
+  document.body.classList.toggle('has-frames', on);
+  if (!on) state.cmpFrame = -1;
+  const opts = (sel) => state.frames.map((f, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
+  for (const el of document.querySelectorAll('.frame-nav')) {
+    el.hidden = !on;
+    if (!on) continue;
+    el.querySelector('select').innerHTML = opts(state.frame);
+    el.querySelector('.fn-prev').disabled = state.frame === 0;
+    el.querySelector('.fn-next').disabled = state.frame === state.frames.length - 1;
+    el.querySelector('.fn-count').textContent = `${state.frame + 1} / ${state.frames.length}`;
+  }
+  const cmp = $('set-cmp-frame');
+  if (cmp) {
+    cmp.innerHTML = `<option value="-1">—</option>` + state.frames.map((f, i) => (i === state.frame ? '' : `<option value="${i}" ${i === state.cmpFrame ? 'selected' : ''}>${esc(f.name)}</option>`)).join('');
+    $('frame-cmp').hidden = !on;
+  }
+  $('preview-bar')?.classList.toggle('cmp', comparing());
+}
+for (const el of document.querySelectorAll('.frame-nav')) {
+  el.querySelector('.fn-prev').addEventListener('click', () => setFrame(state.frame - 1));
+  el.querySelector('.fn-next').addEventListener('click', () => setFrame(state.frame + 1));
+  el.querySelector('select').addEventListener('change', (e) => { setFrame(+e.target.value); e.target.blur(); });
+}
+$('set-cmp-frame')?.addEventListener('change', (e) => {
+  const k = +e.target.value;
+  // comparing frames is about the A/B modes: switch to fade unless one is chosen already
+  if (k >= 0 && !['fade', 'difference'].includes(state.settings.blend)) { state.settings.blend = 'fade'; $('set-blend').value = 'fade'; }
+  setCmpFrame(k);
+  e.target.blur();
+});
 
 // ---- loading from files, zips, folders, URLs and embedded bundles
 function status(text, kind = '') {
@@ -617,7 +787,7 @@ async function loadObject(obj, { baseUrl = null } = {}) {
     const list = Array.isArray(images)
       ? images.map((x) => (typeof x === 'string' ? { name: baseName(x) || 'image', ref: x } : { name: x.name, ref: x.data || x.url || x.src }))
       : Object.entries(images).map(([name, ref]) => ({ name, ref }));
-    for (const { name } of list) bundled.add(baseName(name));
+    for (const { name } of list) { bundled.add(baseName(name)); bundled.add(String(name).toLowerCase()); }
     for (const { name, ref } of list) if (ref) jobs.push(loadImageRef(name, ref, baseUrl).catch((e) => errors.push(e.message)));
   }
   if (calibration) {
@@ -629,6 +799,16 @@ async function loadObject(obj, { baseUrl = null } = {}) {
       const name = ref.startsWith('data:') ? `${raw.name ?? 'cam' + i}.image` : ref;
       if (ref.startsWith('data:')) state.assign[String(raw.name ?? raw.id ?? `cam${i}`)] = name;
       jobs.push(loadImageRef(name, ref, baseUrl).catch((e) => errors.push(e.message)));
+    }
+    // a sequence's images, by their path (several frames have a front.jpg)
+    for (const f of rawFrameList(calibration)) {
+      const imgs = f && typeof f.images === 'object' && !Array.isArray(f.images) ? Object.values(f.images) : (Array.isArray(f?.images) ? f.images.map((x) => x?.image ?? x?.file ?? x?.path) : []);
+      for (const ref of imgs) {
+        if (typeof ref !== 'string' || !isUrlLike(ref) || bundled.has(ref.toLowerCase()) || state.images.has(ref)) continue;
+        if (!ref.startsWith('data:') && !baseUrl && !/^https?:\/\//i.test(ref)) continue; // dropped files are matched by path
+        bundled.add(ref.toLowerCase());
+        jobs.push(loadImageRef(ref.startsWith('data:') ? `frame-image-${jobs.length}` : ref, ref, baseUrl).catch((e) => errors.push(e.message)));
+      }
     }
   }
   await Promise.all(jobs);
@@ -705,7 +885,10 @@ async function loadFromUrl(url, extra = {}) {
 }
 
 function setLines(lines) {
-  state.lines = lines.filter((l) => l && l.camera != null && l.a && l.b).map((l) => ({ camera: String(l.camera), label: String(l.label ?? 'L1'), a: [+l.a[0], +l.a[1]], b: [+l.b[0], +l.b[1]] }));
+  state.lines = lines.filter((l) => l && l.camera != null && l.a && l.b).map((l) => ({
+    camera: String(l.camera), label: String(l.label ?? 'L1'), a: [+l.a[0], +l.a[1]], b: [+l.b[0], +l.b[1]],
+    ...(l.frame != null && l.frame !== '' ? { frame: String(l.frame) } : {}),
+  }));
   resetHistory();
   saveLines();
 }
@@ -752,7 +935,7 @@ function camMeta(c) {
   const b = cam.baseIntr, n = cam.intrNudge;
   const warns = [...cam.warnings, c.imgWarn].filter(Boolean);
   return `${cam.width}×${cam.height} · ${cam.model} · image: ${c.imageKey ? esc(c.imageKey) : '<span class="w">none</span>'}<br>
-    position <b>${cam.C.map((v) => v.toFixed(3)).join(', ')}</b> m<br>
+    position <b>${(cam.rigC ?? cam.C).map((v) => v.toFixed(3)).join(', ')}</b> m${multiFrame() ? ' (on the rig)' : ''}<br>
     yaw <b>${y.toFixed(2)}°</b> · pitch <b>${p.toFixed(2)}°</b> · roll <b>${r.toFixed(2)}°</b> <span title="Orientation of an x-forward / y-left / z-up camera body in the z-up world">(body)</span><br>
     f <b>${(b.fx + n.fx).toFixed(1)} / ${(b.fy + n.fy).toFixed(1)}</b> · c <b>${(b.cx + n.cx).toFixed(1)}, ${(b.cy + n.cy).toFixed(1)}</b> px (calibration resolution)
     ${warns.map((w) => `<br><span class="w">⚠ ${esc(w)}</span>`).join('')}`;
@@ -820,9 +1003,10 @@ function renderCamList() {
       body.innerHTML = `<div class="meta">${camMeta(c)}</div>`;
       if (state.images.size) {
         const sel = document.createElement('select');
-        sel.innerHTML = `<option value="">image: auto</option>` + [...state.images.keys()].map((k) => `<option value="${esc(k)}" ${state.assign[cam.name] === k ? 'selected' : ''}>${esc(k)}</option>`).join('');
+        const ak = assignKey(cam.name, state.frame);
+        sel.innerHTML = `<option value="">image${multiFrame() ? ` (frame ${esc(state.frames[state.frame].name)})` : ''}: auto</option>` + [...state.images.keys()].map((k) => `<option value="${esc(k)}" ${state.assign[ak] === k ? 'selected' : ''}>${esc(k)}</option>`).join('');
         sel.style.width = '100%'; sel.style.marginBottom = '6px';
-        sel.addEventListener('change', () => { if (sel.value) state.assign[cam.name] = sel.value; else delete state.assign[cam.name]; bindImages(); updateAll(); });
+        sel.addEventListener('change', () => { if (sel.value) state.assign[ak] = sel.value; else delete state.assign[ak]; bindImages(); updateAll(); });
         body.appendChild(sel);
       }
       const h1 = document.createElement('div'); h1.className = 'sub'; h1.textContent = 'Extrinsics (relative)';
@@ -937,7 +1121,7 @@ function renderTabs() {
   el.innerHTML = '';
   state.cams.forEach((c, i) => {
     const b = document.createElement('button');
-    const n = state.lines.filter((l) => l.camera === c.cam.name).length;
+    const n = state.lines.filter((l) => l.camera === c.cam.name && inCurFrame(l)).length;
     b.innerHTML = `<i style="background:${c.color}"></i>${c.locked ? '🔒 ' : ''}${esc(c.cam.name)}${n ? ` <span style="color:var(--muted)">${n}</span>` : ''}`;
     if (i === state.activeCam) b.className = 'on';
     b.addEventListener('click', () => selectCam(i));
@@ -1115,10 +1299,10 @@ function drawImageInner() {
   }
 
   // other cameras' lines reprojected through the ground into this camera
-  const ownLabels = new Set(state.lines.filter((l) => l.camera === v.name).map((l) => l.label));
+  const ownLabels = new Set(state.lines.filter(isActiveSlot).map((l) => l.label));
   const detOnly = state.tab === 'settings'; // Settings: only the detected edges
   for (const l of detOnly ? [] : shownLines()) {
-    if (l.camera === v.name) continue;
+    if (isActiveSlot(l)) continue; // (lines of other frames are drawn like other cameras')
     const oc = camByName(l.camera);
     if (!oc) continue;
     const seg = groundSeg(l);
@@ -1135,7 +1319,7 @@ function drawImageInner() {
     if (sel || !ownLabels.has(l.label)) {
       const vis = pts.filter(Boolean);
       const s = toScr(vis[Math.floor(vis.length / 2)]);
-      tag(ctx, `${l.label} · ${l.camera}`, s[0], s[1] + 14, oc.color, '#000a');
+      tag(ctx, `${l.label} · ${lineTag(l)}`, s[0], s[1] + 14, oc.color, '#000a');
     }
   }
 
@@ -1157,7 +1341,7 @@ function drawImageInner() {
 
   // own lines
   for (const l of detOnly ? [] : state.lines) {
-    if (l.camera !== v.name) continue;
+    if (!isActiveSlot(l)) continue;
     const lv = lineInView(c, v, l);
     if (!lv) continue;
     const sel = state.selectedLine === l, hov = state.hoverLine === l && !sel;
@@ -1197,7 +1381,7 @@ function drawImageInner() {
 
 new ResizeObserver(() => { fitImageView(); drawImage(); }).observe($('img-wrap'));
 
-function linesOfActive() { const c = activeEntry(); return c ? state.lines.filter((l) => l.camera === c.cam.name) : []; }
+function linesOfActive() { return state.lines.filter(isActiveSlot); }
 
 function hitTest(x, y) {
   const c = activeEntry();
@@ -1232,7 +1416,7 @@ function hitTest(x, y) {
   // one pairs the selected line with it, or picks its label for the next drag
   const own = new Set(linesOfActive().map((l) => l.label));
   for (const l of shownLines()) {
-    if (l.camera === c.cam.name || own.has(l.label)) continue;
+    if (isActiveSlot(l) || own.has(l.label)) continue;
     const seg = groundSeg(l);
     if (!seg) continue;
     const pts = sampleGroundInto(v, seg[0], seg[1], 48).map((q) => q && inImage(v, q, 0) ? toScr(q) : null);
@@ -1324,6 +1508,7 @@ imgCanvas.addEventListener('pointerup', () => {
         const field = $('line-label').value.trim();
         const auto = !field || field === state.autoLabel;
         const line = { camera: c.cam.name, label: field || nextLabel(), a: a.map((val) => +val.toFixed(2)), b: b.map((val) => +val.toFixed(2)) };
+        if (frameName()) line.frame = frameName();
         let warn = '';
         if (state.settings.snap && !snapLineInImage(c, line)) warn = ' · no light/dark edge nearby, kept as drawn';
         // automatic label: reuse the label of another camera's line on the same stretch of
@@ -1332,13 +1517,13 @@ imgCanvas.addEventListener('pointerup', () => {
         if (match) line.label = match;
         else if (auto) line.label = nextLabel();
         // one segment per (camera, label): replace an existing one
-        const replaced = state.lines.some((l) => l.camera === c.cam.name && l.label === line.label);
-        state.lines = state.lines.filter((l) => !(l.camera === c.cam.name && l.label === line.label));
+        const replaced = state.lines.some((l) => sameSlot(l, line) && l.label === line.label);
+        state.lines = state.lines.filter((l) => !(sameSlot(l, line) && l.label === line.label));
         state.lines.push(line);
         state.selectedLine = null; state.selectedLabel = line.label;
         suggestLabel();
         showSameBar(line, match);
-        status(`${line.label} ${replaced ? 'replaced' : 'added'} in ${c.cam.name}${match ? ' (same line as in ' + state.lines.filter((l) => l.label === match && l !== line).map((l) => l.camera).join(', ') + ')' : ''}${warn} · click a line to edit it`, warn ? 'warn' : 'ok');
+        status(`${line.label} ${replaced ? 'replaced' : 'added'} in ${lineTag(line)}${match ? ' (same line as in ' + shortList(state.lines.filter((l) => l.label === match && l !== line).map(lineTag)) + ')' : ''}${warn} · click a line to edit it`, warn ? 'warn' : 'ok');
         onLinesChanged(true);
       }
     } else {
@@ -1418,7 +1603,7 @@ function renameSelectedLine(label) {
   label = label.trim();
   if (!l || !label || label === l.label) return;
   // one line per (camera, label): an existing line with that label in this camera is replaced
-  state.lines = state.lines.filter((x) => x === l || !(x.camera === l.camera && x.label === label));
+  state.lines = state.lines.filter((x) => x === l || !(sameSlot(x, l) && x.label === label));
   l.label = label;
   state.selectedLabel = label; $('line-label').value = label;
   onLinesChanged(true);
@@ -1426,7 +1611,7 @@ function renameSelectedLine(label) {
 // small popup next to the selected line
 function placeLinePop() {
   const pop = $('line-pop'), l = state.selectedLine, c = activeEntry();
-  const lv = l && c && l.camera === c.cam.name && !drag ? lineInView(c, viewCam(c), l) : null;
+  const lv = l && c && isActiveSlot(l) && !drag ? lineInView(c, viewCam(c), l) : null;
   if (!lv) { pop.hidden = true; return; }
   // outside the line's bounding box (below, else above, else to the side), so it never
   // covers the line or the area right next to it
@@ -1434,7 +1619,7 @@ function placeLinePop() {
   const v = viewCam(c), cands = pairCandidates(l).slice(0, 3);
   const pts = lv.pts.filter(Boolean).map(toScr);
   for (const o of state.lines) {
-    if (o.camera === l.camera || !cands.some((x) => x.label === o.label) || !camByName(o.camera)?.visible) continue;
+    if (sameSlot(o, l) || !cands.some((x) => x.label === o.label) || !camByName(o.camera)?.visible) continue;
     const seg = groundSeg(o);
     if (seg) for (const q of sampleGroundInto(v, seg[0], seg[1], 16)) if (q && inImage(v, q, 0)) pts.push(toScr(q));
   }
@@ -1463,7 +1648,7 @@ function hideSameBar() { sameBar.line = null; sameBar.cands = []; const el = $('
 function showSameBar(line, matched) {
   const el = $('same-bar');
   const cands = matched ? [] : pairCandidates(line).slice(0, 3);
-  const mates = state.lines.filter((l) => l !== line && l.label === line.label).map((l) => l.camera);
+  const mates = state.lines.filter((l) => l !== line && l.label === line.label).map(lineTag);
   if (!matched && !cands.length) return hideSameBar();
   sameBar.line = line; sameBar.cands = cands;
   el.innerHTML = '';
@@ -1471,7 +1656,7 @@ function showSameBar(line, matched) {
   const btn = (t, title, fn, cls = '') => { const b = document.createElement('button'); b.textContent = t; b.title = title; b.className = cls; b.addEventListener('click', fn); el.appendChild(b); };
   const dist = (d) => (d < 1 ? Math.round(d * 100) + ' cm' : d.toFixed(1) + ' m');
   if (matched) {
-    txt(`<b>${esc(line.label)}</b>: same line as in ${esc(mates.join(', '))}.`);
+    txt(`<b>${esc(line.label)}</b>: same line as in ${esc(shortList(mates))}.`);
     btn('Not the same', 'Give this line a label of its own', () => { unpairLine(line); hideSameBar(); });
   } else {
     txt(`<b>${esc(line.label)}</b> is new. Same line as`);
@@ -1492,14 +1677,14 @@ function acceptSame(label) {
 // cameras to pair it with, and unpair (rebuilt only when something changed)
 let pairRowKey = '';
 function updatePairRow(l, cands) {
-  const mates = state.lines.filter((x) => x !== l && x.label === l.label).map((x) => x.camera);
+  const mates = state.lines.filter((x) => x !== l && x.label === l.label).map(lineTag);
   const key = JSON.stringify([l.camera, l.label, l.a, l.b, mates, cands.map((x) => [x.label, x.d.toFixed(2)])]);
   if (key === pairRowKey) return;
   pairRowKey = key;
   const row = $('lp-pair');
   row.innerHTML = '';
   const txt = (t) => { const e = document.createElement('span'); e.textContent = t; row.appendChild(e); };
-  txt(mates.length ? `paired with ${mates.join(', ')}` : 'not paired');
+  txt(mates.length ? `paired with ${shortList(mates)}` : 'not paired');
   if (cands.length) txt(mates.length ? '· pair instead:' : '· pair with:');
   for (const cnd of cands) {
     const b = document.createElement('button');
@@ -1520,7 +1705,7 @@ $('lp-label').addEventListener('keydown', (e) => { if (e.key === 'Enter') { rena
 $('lp-label').addEventListener('change', (e) => renameSelectedLine(e.target.value));
 $('lp-del').addEventListener('click', deleteSelectedLine);
 $('lp-snap').addEventListener('click', () => {
-  const l = state.selectedLine, c = l && camByName(l.camera);
+  const l = state.selectedLine, c = l && isActiveSlot(l) && camByName(l.camera);
   if (!c) return;
   if (snapLineInImage(c, l)) { status(`${l.label} snapped to the edge in ${c.cam.name}.`, 'ok'); onLinesChanged(true); }
   else status(`No light/dark edge found near ${l.label} in ${c.cam.name}.`, 'warn');
@@ -1557,7 +1742,7 @@ window.addEventListener('keydown', (e) => {
   const l = state.selectedLine;
   if ((e.key === 'Delete' || e.key === 'Backspace') && l) { deleteSelectedLine(); e.preventDefault(); }
   else if (e.key === 'Escape' && l && !state.drawMode) { selectLine(null); }
-  else if (e.key.startsWith('Arrow') && l && l.camera === activeEntry()?.cam.name) {
+  else if (e.key.startsWith('Arrow') && l && isActiveSlot(l)) {
     // nudge the selected line by one screen pixel (Shift: ten)
     const c = activeEntry(), v = viewCam(c), k = (e.shiftKey ? 10 : 1) / iview.s;
     const d = { ArrowLeft: [-k, 0], ArrowRight: [k, 0], ArrowUp: [0, -k], ArrowDown: [0, k] }[e.key];
@@ -1565,6 +1750,7 @@ window.addEventListener('keydown', (e) => {
     roundLine(l); onLinesChanged(true);
     e.preventDefault();
   } else if ((e.key === 'r' || e.key === 'R') && !e.altKey) setImgMode(state.settings.imgMode === 'rect' ? 'raw' : 'rect');
+  else if ((e.key === '[' || e.key === ']') && multiFrame()) setFrame(state.frame + (e.key === ']' ? 1 : -1));
 });
 
 // put the next free label in the "Line label" field (remembered as automatic, so the
@@ -1580,11 +1766,11 @@ function pairCandidates(line, { maxAng = 15, maxDist = 3 } = {}) {
   const [A, B] = G, len = Math.hypot(B[0] - A[0], B[1] - A[1]);
   if (len < 0.05) return [];
   const u = [(B[0] - A[0]) / len, (B[1] - A[1]) / len];
-  const here = new Set(state.lines.filter((l) => l.camera === line.camera).map((l) => l.label));
+  const here = new Set(state.lines.filter((l) => sameSlot(l, line)).map((l) => l.label));
   const along = (P) => (P[0] - A[0]) * u[0] + (P[1] - A[1]) * u[1];
   const best = new Map();
   for (const l of shownLines()) {
-    if (l.camera === line.camera || here.has(l.label)) continue;
+    if (sameSlot(l, line) || here.has(l.label)) continue; // (the same camera in another frame is fine)
     const S = groundSeg(l);
     if (!S) continue;
     const sx = S[1][0] - S[0][0], sy = S[1][1] - S[0][1], sl = Math.hypot(sx, sy);
@@ -1598,8 +1784,8 @@ function pairCandidates(line, { maxAng = 15, maxDist = 3 } = {}) {
     const d = (dist(o0) + dist(o1)) / 2;
     if (d > maxDist) continue;
     const b = best.get(l.label);
-    if (!b) best.set(l.label, { label: l.label, d, cams: [l.camera] });
-    else { b.d = Math.min(b.d, d); b.cams.push(l.camera); }
+    if (!b) best.set(l.label, { label: l.label, d, cams: [lineTag(l)] });
+    else { b.d = Math.min(b.d, d); b.cams.push(lineTag(l)); }
   }
   return [...best.values()].sort((p, q) => p.d - q.d);
 }
@@ -1614,12 +1800,12 @@ function labelNear(c, line) {
 function pairLine(line, label) {
   if (!line || !label || line.label === label) return;
   const old = line.label;
-  const clash = state.lines.find((l) => l !== line && l.camera === line.camera && l.label === label);
+  const clash = state.lines.find((l) => l !== line && sameSlot(l, line) && l.label === label);
   if (clash) clash.label = old;
   line.label = label;
   state.selectedLabel = label;
-  const others = state.lines.filter((l) => l.label === label && l !== line).map((l) => l.camera);
-  status(`${line.camera} ${old} → ${label}: paired with ${others.join(', ') || 'no other camera'}${clash ? ` (its old ${label} in ${line.camera} is now ${old})` : ''}.`, 'ok');
+  const others = state.lines.filter((l) => l.label === label && l !== line).map(lineTag);
+  status(`${lineTag(line)} ${old} → ${label}: paired with ${others.join(', ') || 'no other camera'}${clash ? ` (its old ${label} in ${lineTag(line)} is now ${old})` : ''}.`, 'ok');
   onLinesChanged(true);
 }
 // take `line` out of its pair: a new label of its own
@@ -1627,7 +1813,7 @@ function unpairLine(line) {
   if (!line) return;
   const old = line.label, label = nextLabel();
   line.label = label; state.selectedLabel = label;
-  status(`${line.camera} ${old} → ${label}: no longer paired.`, 'ok');
+  status(`${lineTag(line)} ${old} → ${label}: no longer paired.`, 'ok');
   onLinesChanged(true);
 }
 
@@ -1661,19 +1847,19 @@ function updateUndoButtons() {
 }
 // what changed between two line lists, in words ("added L3 in front")
 function describeChange(from, to) {
-  const key = (l) => `${l.camera}\u0000${l.label}`;
+  const key = (l) => `${l.camera}\u0000${l.frame ?? ''}\u0000${l.label}`;
   const A = new Map(from.map((l) => [key(l), l])), B = new Map(to.map((l) => [key(l), l]));
-  const name = (l) => `${l.label} in ${l.camera}`;
+  const name = (l) => `${l.label} in ${lineTag(l)}`;
   let added = to.filter((l) => !A.has(key(l))), removed = from.filter((l) => !B.has(key(l)));
   const moved = to.filter((l) => A.has(key(l)) && JSON.stringify(A.get(key(l))) !== JSON.stringify(l));
   // the same line under another label: a relabel (pair / unpair / rename)
-  const same = (p, q) => p.camera === q.camera && p.a.join() === q.a.join() && p.b.join() === q.b.join();
+  const same = (p, q) => p.camera === q.camera && (p.frame ?? '') === (q.frame ?? '') && p.a.join() === q.a.join() && p.b.join() === q.b.join();
   const relabelled = [];
   const done = new Set();
   for (const l of added) {
     const o = removed.find((r) => same(r, l));
     if (!o) continue;
-    relabelled.push(`${o.label} → ${l.label} in ${l.camera}`);
+    relabelled.push(`${o.label} → ${l.label} in ${lineTag(l)}`);
     removed = removed.filter((r) => r !== o);
     done.add(l);
   }
@@ -1712,30 +1898,32 @@ function onLinesChanged(full, { record = true } = {}) {
 // ---------------------------------------------------------------- line detection, BEV drawing, auto-calibration
 const detCache = new Map();
 // edge points of one camera's own ground projection (cached per calibration state)
-function detection(c) {
-  if (!c.imageKey) return null;
-  const im = state.images.get(c.imageKey);
-  const cam = c.cam;
+function detection(c, k = state.frame) {
+  const imageKey = c.frameKeys?.[k] ?? (k === state.frame ? c.imageKey : null);
+  if (!imageKey) return null;
+  const im = state.images.get(imageKey);
+  const cam = camAt(c, k), slot = `${cam.name}@${k}`;
   const det = state.settings.det;
   const range = Math.min(state.settings.maxRange, det.range);
   const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, det.cell, det.minPx, det.minThr].join('|');
-  const hit = detCache.get(cam.name);
+  const hit = detCache.get(slot);
   if (hit && hit.key === key && hit.source === im.source) return hit.P;
   const raster = groundRaster(cam, luminance(im.source), { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx });
   const P = edgePoints(raster, { minThr: det.minThr });
-  detCache.set(cam.name, { key, source: im.source, P });
+  detCache.set(slot, { key, source: im.source, P });
   return P;
 }
 // straight edge segments found in one camera (cached with its edge points)
 const segOpts = () => { const d = state.settings.det; return { minLen: d.minLen, maxGap: d.maxGap, maxRms: d.maxRms, maxLines: d.maxLines }; };
 const segCache = new Map();
-function detectedSegments(c) {
-  const P = detection(c);
+function detectedSegments(c, k = state.frame) {
+  const P = detection(c, k);
   if (!P) return [];
-  const key = JSON.stringify(segOpts()), hit = segCache.get(c.cam.name);
+  const slot = `${c.cam.name}@${k}`;
+  const key = JSON.stringify(segOpts()), hit = segCache.get(slot);
   if (hit && hit.P === P && hit.key === key) return hit.segs;
   const segs = detectSegments(P, segOpts());
-  segCache.set(c.cam.name, { P, key, segs });
+  segCache.set(slot, { P, key, segs });
   return segs;
 }
 const nextFrame = () => new Promise((r) => setTimeout(r, 20));
@@ -1744,10 +1932,19 @@ const AUTO_PREFIX = 'auto ';
 function autoMsg(html, kind = '') { const el = $('auto-msg'); el.className = 'msg ' + kind; el.innerHTML = html; }
 
 // Detect paint in every camera, match it across cameras and replace the auto lines.
+// Every shown camera in every frame of a sequence takes part: paint seen at two moments
+// (by the same or another camera) is matched too.
+function usableSlots() {
+  const out = [];
+  state.frames.forEach((f, k) => {
+    for (const c of state.cams) if (c.visible && (c.frameKeys?.[k] ?? (k === state.frame ? c.imageKey : null))) out.push({ c, k });
+  });
+  return out;
+}
 function proposeLines(tol) {
-  const usable = state.cams.filter((c) => c.imageKey && c.visible);
+  const usable = usableSlots();
   const det = state.settings.det;
-  const segsPerCam = usable.map((c) => detectedSegments(c));
+  const segsPerCam = usable.map(({ c, k }) => detectedSegments(c, k));
   const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0 });
   state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
   const g = state.settings.groundZ;
@@ -1756,12 +1953,12 @@ function proposeLines(tol) {
     const label = `${AUTO_PREFIX}${k}`;
     const made = [];
     for (const [ci, seg] of group) {
-      const cam = usable[ci].cam;
-      const im = state.images.get(usable[ci].imageKey);
+      const { c, k } = usable[ci], cam = camAt(c, k);
+      const im = state.images.get(c.frameKeys?.[k] ?? c.imageKey);
       const s = det.refine ? refineInImage(cam, luminance(im.source), seg, g, { searchM: det.searchM }) : seg;
       const a = worldToPixel(cam, [s.a[0], s.a[1], g]), b = worldToPixel(cam, [s.b[0], s.b[1], g]);
       if (a && b && inImage(cam, a, 1) && inImage(cam, b, 1)) {
-        made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
+        made.push({ camera: cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)), ...(frameName(k) ? { frame: frameName(k) } : {}) });
       }
     }
     if (made.length >= 2) { state.lines.push(...made); k++; }
@@ -1770,7 +1967,7 @@ function proposeLines(tol) {
 }
 
 async function autoProposeLines() {
-  if (state.cams.filter((c) => c.imageKey && c.visible).length < 2) return autoMsg('Need at least two cameras with images.', 'err');
+  if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
   autoMsg('Detecting painted lines…'); await nextFrame();
   const t0 = performance.now();
   const r = proposeLines(state.settings.matchTol);
@@ -1787,7 +1984,8 @@ function clearAutoLines() {
 const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
 // one solver run; applies the result to the cameras
 function calibrateOnce() {
-  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams() });
+  const frameOf = (l) => { const k = frameIdx(l); return k < 0 ? undefined : state.frames[k].implicit ? null : state.frames[k]; };
+  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf });
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
   for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
@@ -1823,7 +2021,7 @@ function runAutoCalibrate() {
 // Propose lines and calibrate, a few rounds with a tighter match tolerance each time:
 // once the cameras are closer, wrong matches drop out and new correct ones come in.
 async function autoAlign() {
-  if (state.cams.filter((c) => c.imageKey && c.visible).length < 2) return autoMsg('Need at least two cameras with images.', 'err');
+  if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
   if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
   const t0 = performance.now();
@@ -1902,6 +2100,13 @@ $('pane2d').addEventListener('pointerup', () => {
 });
 
 // ---- click a line in the 2D / 3D view to select it (and open its camera)
+// show the camera and frame a line belongs to in the annotator
+function openLineSlot(l) {
+  const k = frameIdx(l);
+  if (k >= 0 && k !== state.frame) setFrame(k);
+  const idx = state.cams.findIndex((c) => c.cam.name === l.camera);
+  if (idx >= 0 && idx !== state.activeCam) selectCam(idx);
+}
 function lineNearScreen(k, cx, cy) {
   const r = paneRects()[k], vr = viewport.getBoundingClientRect();
   if (!r) return null;
@@ -1930,14 +2135,13 @@ for (const k of ['2d', '3d']) {
     // Shift-click: pair the clicked line with the selected one (it takes its label)
     const sel = state.selectedLine;
     if (e.shiftKey && sel && sel !== l) {
-      if (l.camera === sel.camera) status(`Both lines are in ${l.camera}; pair lines of different cameras.`, 'warn');
+      if (sameSlot(l, sel)) status(`Both lines are in ${lineTag(l)}; pair lines of different cameras or frames.`, 'warn');
       else if (l.label === sel.label) status(`Already paired (${l.label}).`, 'ok');
       else pairLine(l, sel.label);
       selectLine(sel);
       return;
     }
-    const idx = state.cams.findIndex((c) => c.cam.name === l.camera);
-    if (idx >= 0 && idx !== state.activeCam) selectCam(idx);
+    openLineSlot(l);
     selectLine(l);
   }, true);
 }
@@ -2001,13 +2205,13 @@ function linesFromGround(A, B) {
     }
     const a = worldToPixel(c.cam, [seg[0][0], seg[0][1], g]), b = worldToPixel(c.cam, [seg[1][0], seg[1][1], g]);
     if (!a || !b) continue;
-    made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)) });
+    made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)), ...(frameName() ? { frame: frameName() } : {}) });
   }
   if (!made.length) {
     status(noPaint.length ? `No light/dark edge found near the drawn line (${noPaint.join(', ')}). Draw closer to the paint, or turn off snapping.` : 'No camera sees that line.', 'err');
     return;
   }
-  state.lines = state.lines.filter((l) => !(l.label === label && made.some((m) => m.camera === l.camera)));
+  state.lines = state.lines.filter((l) => !(l.label === label && made.some((m) => sameSlot(m, l))));
   state.lines.push(...made);
   state.selectedLabel = label;
   suggestLabel();
@@ -2035,12 +2239,12 @@ function updateResults() {
   for (const r of lastResults) {
     const sel = state.selectedLabel === r.label ? ' class="sel"' : '';
     if (!r.pairs.length) {
-      const only = r.segs[0]?.line.camera ?? '?';
-      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td><span class="sw" style="background:${colorOf(only)}"></span>${esc(only)} only</td><td class="na" colspan="3">mark it in another camera</td></tr>`;
+      const only = r.segs[0]?.line;
+      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td><span class="sw" style="background:${colorOf(only?.camera)}"></span>${esc(only ? lineTag(only) : '?')} only</td><td class="na" colspan="3">mark it in another camera</td></tr>`;
       continue;
     }
     for (const p of r.pairs) {
-      const cams = `<span class="sw" style="background:${colorOf(p.a)}"></span>${esc(p.a)} ↔ <span class="sw" style="background:${colorOf(p.b)}"></span>${esc(p.b)}`;
+      const cams = `<span class="sw" style="background:${colorOf(p.ca)}"></span>${esc(p.a)} ↔ <span class="sw" style="background:${colorOf(p.cb)}"></span>${esc(p.b)}`;
       if (!p.m) {
         html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td class="na" colspan="3">${p.noGround ? 'a point does not hit the ground' : 'degenerate'}</td></tr>`;
         continue;
@@ -2054,15 +2258,13 @@ function updateResults() {
   el.querySelectorAll('tr[data-label]').forEach((tr) => tr.addEventListener('click', () => {
     const label = tr.dataset.label;
     state.selectedLabel = label; $('line-label').value = label;
-    // jump to a camera that has this label if the current one does not
-    const c = activeEntry();
-    if (c && !state.lines.some((l) => l.label === label && l.camera === c.cam.name)) {
-      const l = state.lines.find((x) => x.label === label);
-      const idx = state.cams.findIndex((x) => x.cam.name === l?.camera);
-      if (idx >= 0) { selectCam(idx); }
+    // jump to a camera (and frame) that has this label if the current one does not
+    if (!state.lines.some((l) => l.label === label && isActiveSlot(l))) {
+      const l = state.lines.find((x) => x.label === label && inCurFrame(x)) || state.lines.find((x) => x.label === label);
+      if (l) openLineSlot(l);
     }
     // and select that line in the camera shown below
-    state.selectedLine = state.lines.find((l) => l.label === label && l.camera === activeEntry()?.cam.name) || null;
+    state.selectedLine = state.lines.find((l) => l.label === label && isActiveSlot(l)) || null;
     updateResults(); drawImage(); requestRender();
   }));
 }
@@ -2187,6 +2389,13 @@ function updateBlendUI() {
   bar.classList.toggle('fade', m === 'fade');
   bar.classList.toggle('checker', m === 'checker');
   $('blend-hint').textContent = BLEND_HINTS[m] || '';
+  if (comparing()) {
+    const a = state.frames[state.frame].name, b = state.frames[state.cmpFrame].name;
+    $('blend-hint').textContent = m === 'fade' ? `Slide from frame ${a} (A) to frame ${b} (B), all shown cameras: with good calibration and odometry the ground stands still.`
+      : m === 'difference' ? `Frame ${a} vs frame ${b}: red only in ${a}, cyan only in ${b}, grey where they agree.`
+      : `Cameras of frames ${a} and ${b} together. Pick Fade or Difference to compare the two frames.`;
+  }
+  bar.classList.toggle('cmp', comparing());
   if (m !== 'fade') stopFade();
 }
 function setFade(f) {
@@ -2302,20 +2511,32 @@ function renderGroups() {
     el.innerHTML = '<p class="empty">No lines yet. Drag along a painted line in the image, or use <i>Auto-propose lines</i> in the Align tab.</p>';
     return;
   }
-  const cams = state.cams.filter((c) => c.visible);
+  // columns: the shown cameras; in a sequence, per frame (the current frame, and the other
+  // frames that have lines)
+  const cols = [];
+  state.frames.forEach((f, k) => {
+    for (const c of state.cams) {
+      if (!c.visible) continue;
+      if (k === state.frame || state.lines.some((l) => l.camera === c.cam.name && frameIdx(l) === k)) cols.push({ c, k });
+    }
+  });
+  const multi = multiFrame();
   const sel = state.selectedLine;
   const only = $('grp-unpaired').checked;
   const rows = lastResults.filter((r) => !only || r.pairs.length === 0 || r.label === sel?.label);
   let html = '<table><thead><tr><th>Label</th>';
-  for (const c of cams) html += `<th class="cam" title="${esc(c.cam.name)}"><i style="background:${c.color}"></i>${esc(c.cam.name)}</th>`;
+  for (const { c, k } of cols) {
+    const t = multi ? `${c.cam.name} in frame ${state.frames[k].name}` : c.cam.name;
+    html += `<th class="cam${multi && k === state.frame ? ' cur' : ''}" title="${esc(t)}"><i style="background:${c.color}"></i>${esc(c.cam.name)}${multi ? `<small>${esc(state.frames[k].name)}</small>` : ''}</th>`;
+  }
   html += '<th title="Worst camera pair of this label">Check</th><th></th></tr></thead><tbody>';
   for (const r of rows) {
     const rowSel = state.selectedLabel === r.label ? ' class="sel"' : '';
     html += `<tr data-label="${esc(r.label)}"${rowSel}><td class="gl-label" title="Click: use this label for the next line you draw">${esc(r.label)}</td>`;
-    for (const c of cams) {
-      const l = state.lines.find((x) => x.camera === c.cam.name && x.label === r.label);
-      if (l) html += `<td class="c"><button class="dot${l === sel ? ' sel' : ''}" draggable="true" data-cam="${esc(c.cam.name)}" style="background:${c.color}" title="${esc(r.label)} in ${esc(c.cam.name)}: click to open, drag onto another row to pair"></button></td>`;
-      else if (sel && sel.camera === c.cam.name && sel.label !== r.label) html += `<td class="c"><button class="plus" title="Move the selected line (${esc(sel.label)} in ${esc(sel.camera)}) into this row">＋</button></td>`;
+    for (const { c, k } of cols) {
+      const l = state.lines.find((x) => x.camera === c.cam.name && frameIdx(x) === k && x.label === r.label);
+      if (l) html += `<td class="c"><button class="dot${l === sel ? ' sel' : ''}" draggable="true" data-cam="${esc(c.cam.name)}" data-frame="${k}" style="background:${c.color}" title="${esc(r.label)} in ${esc(lineTag(l))}: click to open, drag onto another row to pair"></button></td>`;
+      else if (sel && sel.camera === c.cam.name && frameIdx(sel) === k && sel.label !== r.label) html += `<td class="c"><button class="plus" title="Move the selected line (${esc(sel.label)} in ${esc(lineTag(sel))}) into this row">＋</button></td>`;
       else html += '<td class="c"></td>';
     }
     const worst = r.pairs.filter((p) => p.m).sort((a, b) => b.m.maxDist - a.m.maxDist)[0];
@@ -2327,10 +2548,9 @@ function renderGroups() {
   if (!rows.length) html = '<p class="empty">Every line is paired with at least one other camera.</p>';
   el.innerHTML = html;
 }
-function lineOfDot(btn) { const label = btn.closest('tr').dataset.label; return state.lines.find((l) => l.camera === btn.dataset.cam && l.label === label); }
+function lineOfDot(btn) { const label = btn.closest('tr').dataset.label; return state.lines.find((l) => l.camera === btn.dataset.cam && frameIdx(l) === +btn.dataset.frame && l.label === label); }
 function openLine(l) {
-  const idx = state.cams.findIndex((c) => c.cam.name === l.camera);
-  if (idx >= 0 && idx !== state.activeCam) selectCam(idx);
+  openLineSlot(l);
   selectLine(l);
 }
 $('grp-unpaired').addEventListener('change', renderGroups);
@@ -2475,8 +2695,8 @@ $('btn-newlabel').addEventListener('click', () => { suggestLabel(); state.select
 $('btn-clearcam').addEventListener('click', () => {
   const c = activeEntry();
   if (!c) return;
-  const n = state.lines.filter((l) => l.camera === c.cam.name).length;
-  if (n && confirm(`Delete ${n} line(s) in ${c.cam.name}?`)) { state.lines = state.lines.filter((l) => l.camera !== c.cam.name); onLinesChanged(true); }
+  const n = state.lines.filter(isActiveSlot).length;
+  if (n && confirm(`Delete ${n} line(s) in ${multiFrame() ? `${c.cam.name}, frame ${state.frames[state.frame].name}` : c.cam.name}?`)) { state.lines = state.lines.filter((l) => !isActiveSlot(l)); onLinesChanged(true); }
 });
 $('btn-help').addEventListener('click', () => $('help').showModal());
 // clicking the dark backdrop around a dialog closes it (only a real click: press and release
@@ -2492,11 +2712,17 @@ for (const dlg of document.querySelectorAll('dialog')) {
 const FORMAT_EXT = { 'image/webp': 'webp', 'image/jpeg': 'jpg', 'image/png': 'png' };
 const compressCache = new Map();
 
-async function imageForCamera(c, opts) {
-  const im = state.images.get(c.imageKey);
-  const key = [c.imageKey, opts.maxWidth, opts.format, opts.quality, opts.gray].join('|');
+async function imageForKey(imageKey, opts) {
+  const im = state.images.get(imageKey);
+  const key = [imageKey, opts.maxWidth, opts.format, opts.quality, opts.gray].join('|');
   if (compressCache.get(key)?.source !== im.source) compressCache.set(key, { source: im.source, result: await compressImage(im.source, opts) });
   return { im, r: compressCache.get(key).result };
+}
+// the frames of a sequence as written in the calibration JSON ("frames" or "sequence", list or object)
+function rawFrameList(root) {
+  const fr = root && typeof root === 'object' ? root.frames ?? root.sequence : null;
+  if (!fr || typeof fr !== 'object') return [];
+  return Array.isArray(fr) ? fr : Object.values(fr);
 }
 
 // Build a bundle: corrected calibration + (re-encoded) images + lines + view settings.
@@ -2508,25 +2734,37 @@ async function buildBundle(opts) {
   const report = [];
   const scale = {};
   if (opts.images) {
-    for (const [i, c] of state.cams.entries()) {
-      if (!c.imageKey || !list[i]) continue;
-      let blob, width, height, s = [1, 1];
-      const im = state.images.get(c.imageKey);
-      if (opts.original && im.blob) { blob = im.blob; width = im.width; height = im.height; }
-      else {
-        const { r } = await imageForCamera(c, opts.original ? { maxWidth: 0, format: 'image/png', quality: 1, gray: false } : opts);
-        ({ blob, width, height } = r); s = [r.scale, r.scaleY ?? r.scale];
+    // every frame of a sequence: <frame>_<camera>.<ext>, listed in the frame's "images"
+    const rawFrames = multiFrame() ? rawFrameList(calibration) : [];
+    for (const [k, f] of state.frames.entries()) {
+      if (k > 0 && !rawFrames[k]) break;
+      for (const [i, c] of state.cams.entries()) {
+        const imageKey = c.frameKeys?.[k];
+        if (!imageKey || !list[i]) continue;
+        let blob, width, height, s = [1, 1];
+        const im = state.images.get(imageKey);
+        if (opts.original && im.blob) { blob = im.blob; width = im.width; height = im.height; }
+        else {
+          const { r } = await imageForKey(imageKey, opts.original ? { maxWidth: 0, format: 'image/png', quality: 1, gray: false } : opts);
+          ({ blob, width, height } = r); s = [r.scale, r.scaleY ?? r.scale];
+        }
+        const ext = FORMAT_EXT[blob.type] || (IMAGE_RE.exec(imageKey)?.[1] ?? 'img');
+        const name = rawFrames.length ? `${f.name.replace(/[^\w.-]+/g, '_')}_${c.cam.name}.${ext}` : `${c.cam.name}.${ext}`;
+        images[name] = await blobToDataURL(blob);
+        if (rawFrames[k]) {
+          const rf = rawFrames[k];
+          rf.images = Array.isArray(rf.images) || !rf.images ? {} : rf.images;
+          rf.images[c.cam.name] = name;
+        }
+        report.push({ name, width, height, bytes: blob.size, type: blob.type });
+        if (scale[c.cam.name]) continue; // the camera itself: its first image
+        const raw = list[i];
+        delete raw.image_file; delete raw.file;
+        raw.image = name;
+        // intrinsics are given for the original image: record its size so the smaller copy is rescaled
+        if (c.cam.calibWidth == null) { raw.width = im.width; raw.height = im.height; }
+        scale[c.cam.name] = s;
       }
-      const ext = FORMAT_EXT[blob.type] || (IMAGE_RE.exec(c.imageKey)?.[1] ?? 'img');
-      const name = `${c.cam.name}.${ext}`;
-      images[name] = await blobToDataURL(blob);
-      const raw = list[i];
-      delete raw.image_file; delete raw.file;
-      raw.image = name;
-      // intrinsics are given for the original image: record its size so the smaller copy is rescaled
-      if (c.cam.calibWidth == null) { raw.width = im.width; raw.height = im.height; }
-      scale[c.cam.name] = s;
-      report.push({ name, width, height, bytes: blob.size, type: blob.type });
     }
   }
   const bundle = { projekt: 1, calibration };
@@ -2617,11 +2855,12 @@ $('sh-dl-bundle').addEventListener('click', async () => {
 });
 
 // ---------------------------------------------------------------- demo
-async function loadDemo() {
+async function loadDemo({ sequence = false } = {}) {
   $('busy').hidden = false;
   await new Promise((r) => setTimeout(r, 30));
   const { buildDemo } = await import('./demo.js');
-  const demo = buildDemo();
+  const demo = buildDemo({ sequence });
+  state.frame = 0; state.cmpFrame = -1;
   state.images.clear();
   state.assign = {};
   for (const [name, canvas] of Object.entries(demo.images)) state.images.set(name, { name, source: canvas, width: canvas.width, height: canvas.height });
@@ -2637,7 +2876,8 @@ async function loadDemo() {
   selectCam(2);
   $('busy').hidden = true;
 }
-$('btn-demo').addEventListener('click', loadDemo);
+$('btn-demo').addEventListener('click', () => loadDemo());
+$('btn-demo-seq').addEventListener('click', (e) => { e.preventDefault(); loadDemo({ sequence: true }); });
 
 // ---------------------------------------------------------------- startup
 function urlSettings(params) {
@@ -2663,7 +2903,7 @@ async function loadFromLocation() {
       state.lines = [];
       await loadFromUrl(params.get('config'), { images: params.getAll('image'), lines: params.get('lines') });
     } else if (params.has('demo')) {
-      await loadDemo();
+      await loadDemo({ sequence: /^seq/.test(params.get('demo')) });
     } else return false;
   } catch (e) {
     status('⚠ Could not load from the link: ' + e.message, 'err');
@@ -2709,7 +2949,7 @@ window.projekt = {
   rectRoundTrip: () => {
     const c = activeEntry(), v = viewCam(c);
     let worst = 0;
-    for (const l of state.lines.filter((x) => x.camera === c.cam.name)) for (const p of [l.a, l.b]) {
+    for (const l of state.lines.filter(isActiveSlot)) for (const p of [l.a, l.b]) {
       const q = rawToView(c, v, p), back = q && viewToRaw(c, v, q);
       if (back) worst = Math.max(worst, Math.hypot(back[0] - p[0], back[1] - p[1]));
     }

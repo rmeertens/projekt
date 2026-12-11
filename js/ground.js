@@ -41,6 +41,8 @@ uniform int uA;
 uniform int uB;
 uniform float uChecker;
 uniform float uFade;
+uniform float uGrp[N];    // 0 / 1: which side of an A/B comparison (frame comparison)
+uniform int uGroups;      // 1: A/B modes compare group 0 with group 1 instead of camera A with B
 uniform vec3 uBg;
 `;
   for (let i = 0; i < N; i++) s += `uniform sampler2D uTex${i};\n`;
@@ -100,6 +102,23 @@ vec4 cam${i}(vec3 w, out float wt) {
 }`;
   }
   s += /* glsl */ `
+// the two sides of an A/B mode: cameras A and B, or the blend of group 0 and of group 1
+void pickAB(vec4 c[N], float wt[N], out vec3 ca, out vec3 cb, out bool ha, out bool hb) {
+  ca = vec3(0.0); cb = vec3(0.0); ha = false; hb = false;
+  float wa = 0.0, wb = 0.0;
+  for (int i = 0; i < N; i++) {
+    if (wt[i] <= 0.0) continue;
+    if (uGroups == 1) {
+      if (uGrp[i] < 0.5) { ca += c[i].rgb * wt[i]; wa += wt[i]; } else { cb += c[i].rgb * wt[i]; wb += wt[i]; }
+    } else {
+      if (i == uA) { ca = c[i].rgb; wa = 1.0; }
+      if (i == uB) { cb = c[i].rgb; wb = 1.0; }
+    }
+  }
+  ha = wa > 0.0; hb = wb > 0.0;
+  if (ha) ca /= wa;
+  if (hb) cb /= wb;
+}
 void main() {
   vec3 w = vWorld;
   vec4 c[N];
@@ -133,22 +152,17 @@ void main() {
   } else if (uMode == 5) {
     // fade from camera A to camera B where both see the ground
     vec3 ca = vec3(0.0), cb = vec3(0.0); bool ha = false, hb = false;
-    for (int i = 0; i < N; i++) {
-      if (i == uA && wt[i] > 0.0) { ca = c[i].rgb; ha = true; }
-      if (i == uB && wt[i] > 0.0) { cb = c[i].rgb; hb = true; }
-    }
+    pickAB(c, wt, ca, cb, ha, hb);
     if (ha && hb) col = mix(ca, cb, uFade);
     else {
       for (int i = 0; i < N; i++) col += c[i].rgb * wt[i];
       col = vec3(lum(col / sw) * 0.18);
     }
   } else {
-    float la = -1.0, lb = -1.0;
-    for (int i = 0; i < N; i++) {
-      if (i == uA && wt[i] > 0.0) la = lum(c[i].rgb);
-      if (i == uB && wt[i] > 0.0) lb = lum(c[i].rgb);
-    }
-    if (la >= 0.0 && lb >= 0.0) {
+    vec3 ca = vec3(0.0), cb = vec3(0.0); bool ha = false, hb = false;
+    pickAB(c, wt, ca, cb, ha, hb);
+    float la = lum(ca), lb = lum(cb);
+    if (ha && hb) {
       // red = only in A, cyan = only in B, grey = agreement
       float m = 0.5 * (la + lb);
       col = vec3(m * 0.35) + vec3(max(la - lb, 0.0), max(lb - la, 0.0), max(lb - la, 0.0)) * 2.2;
@@ -185,6 +199,8 @@ export function createGroundMaterial(N) {
     uB: { value: 1 },
     uChecker: { value: 1 },
     uFade: { value: 0.5 },
+    uGrp: { value: new Array(N).fill(0) },
+    uGroups: { value: 0 },
     uBg: { value: new THREE.Vector3(0.105, 0.12, 0.15) },
   };
   for (let i = 0; i < N; i++) uniforms[`uTex${i}`] = { value: placeholder };
@@ -196,11 +212,12 @@ const hexToVec = (hex) => {
   return new THREE.Vector3(...c.toArray()); // raw sRGB values, written straight to the canvas
 };
 
-// cams: [{cam, texture, color, visible}]
+// cams: [{cam, texture, color, visible, group}]; group (0 / 1) is used when settings.groups is set
 export function updateGroundMaterial(mat, cams, settings) {
   if (!mat.isShaderMaterial) return;
   const u = mat.uniforms;
-  cams.forEach(({ cam, texture, color, visible }, i) => {
+  cams.forEach(({ cam, texture, color, visible, group = 0 }, i) => {
+    u.uGrp.value[i] = group;
     const Rt = [cam.R[0], cam.R[3], cam.R[6], cam.R[1], cam.R[4], cam.R[7], cam.R[2], cam.R[5], cam.R[8]];
     const C = cam.C;
     const t = [
@@ -233,4 +250,5 @@ export function updateGroundMaterial(mat, cams, settings) {
   u.uB.value = settings.camB;
   u.uChecker.value = settings.checker;
   u.uFade.value = settings.fade ?? 0.5;
+  u.uGroups.value = settings.groups ? 1 : 0;
 }

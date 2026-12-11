@@ -4,6 +4,10 @@
 //   * Camera frame is the OpenCV optical frame: +X right, +Y down, +Z forward.
 //   * cam.R is the 3x3 rotation (row-major, 9 numbers) taking camera vectors to world vectors.
 //   * cam.C is the camera centre in world coordinates.
+//   * Sequences: the calibration places cameras on the rig (vehicle); each frame has a
+//     rig -> world pose (odometry). cam.rigR / cam.rigC hold the (nudged) pose on the rig,
+//     cam.framePose the current frame's pose, and cam.R / cam.C their composition.
+//     The world is the rig frame of the first frame, so the ground is z = groundHeight there.
 
 const DEG = Math.PI / 180;
 
@@ -214,7 +218,7 @@ export function parseCalibration(json) {
       ...intr,
       baseIntr: { ...intr, dist: intr.dist.slice() },
       baseR: ext.R, baseC: ext.C, extMeta: ext.meta,
-      R: ext.R, C: ext.C,
+      R: ext.R, C: ext.C, rigR: ext.R, rigC: ext.C, framePose: null,
       nudge: { yaw: 0, pitch: 0, roll: 0, x: 0, y: 0, z: 0 },
       intrNudge: { fx: 0, fy: 0, cx: 0, cy: 0 },
       imgScale: [1, 1],
@@ -223,7 +227,64 @@ export function parseCalibration(json) {
     };
   });
   const groundHeight = Number(root.ground_height ?? root.ground_z ?? 0) || 0;
-  return { cameras, warnings, groundHeight, root };
+  let frames = [];
+  try { frames = parseFrames(root.frames ?? root.sequence, defaults.world_up, warnings); } catch (e) { throw new Error(`frames: ${e.message}`); }
+  return { cameras, warnings, groundHeight, root, frames };
+}
+
+// One rig -> world pose: a 4x4 "matrix", or "position" plus a rotation (any form the
+// extrinsics take, or just "yaw_deg"). type "world_to_rig" gives the inverse.
+function parseRigPose(p) {
+  if (!p || typeof p !== 'object') return { R: M3.I(), t: [0, 0, 0] };
+  let R, t;
+  const M = flat(p.matrix || p.T || p.transform || p.T_world_rig || p.T_world_vehicle, 16) || flat(p.matrix, 12);
+  if (M) {
+    R = [M[0], M[1], M[2], M[4], M[5], M[6], M[8], M[9], M[10]];
+    t = [M[3], M[7], M[11]];
+  } else {
+    R = parseRotation(p);
+    if (!R) {
+      const yaw = p.yaw_deg != null ? p.yaw_deg * DEG : p.yaw_rad ?? p.yaw ?? p.heading ?? 0;
+      R = M3.rz(+yaw || 0);
+    }
+    t = p.position ?? p.translation ?? p.t ?? p.xyz ?? [p.x ?? 0, p.y ?? 0, p.z ?? 0];
+    if (!Array.isArray(t)) t = [t.x ?? 0, t.y ?? 0, t.z ?? 0];
+    t = [+t[0] || 0, +t[1] || 0, +t[2] || 0];
+  }
+  if (/world_to|w2r|inverse/.test(String(p.type || '').toLowerCase())) { R = M3.T(R); t = scale(M3.mv(R, t), -1); }
+  return { R, t };
+}
+
+// frames: [{ name, pose, images: { camera: file } }] -> poses relative to the first frame,
+// in the internal z-up axes
+export function parseFrames(list, worldUp = 'z', warnings = []) {
+  if (list == null) return [];
+  if (!Array.isArray(list)) list = Object.entries(list).map(([name, v]) => ({ name, ...v }));
+  const W = WORLD_UP[worldUp] || M3.I();
+  const names = new Set();
+  const raw = list.map((f, i) => {
+    let name = String(f.name ?? f.id ?? f.timestamp ?? f.stamp ?? `frame${i}`);
+    if (names.has(name)) { warnings.push(`duplicate frame name "${name}"`); name = `${name}#${i}`; }
+    names.add(name);
+    const { R, t } = parseRigPose(f.pose ?? f.odometry ?? f.T_world_rig ?? f.T_world_vehicle ?? f.vehicle_pose ?? f.rig_pose ?? f);
+    if (R.some((v) => !isFinite(v)) || t.some((v) => !isFinite(v))) throw new Error(`${name}: invalid pose`);
+    // user world -> internal axes (the rig axes follow the same world_up convention)
+    const Ri = M3.mul(W, M3.mul(R, M3.T(W))), ti = M3.mv(W, t);
+    let images = f.images ?? f.cameras ?? {};
+    if (Array.isArray(images)) images = Object.fromEntries(images.map((x) => [x.camera ?? x.name, x.image ?? x.file ?? x.path]));
+    images = Object.fromEntries(Object.entries(images).filter(([, v]) => typeof v === 'string'));
+    return { name, R: Ri, t: ti, images, time: f.time ?? f.timestamp ?? f.stamp ?? null };
+  });
+  if (!raw.length) return [];
+  // express everything in the first frame's rig frame (odometry often has a far-away origin)
+  const R0T = M3.T(raw[0].R), t0 = raw[0].t;
+  return raw.map((f) => ({ ...f, R: M3.mul(R0T, f.R), t: M3.mv(R0T, sub(f.t, t0)) }));
+}
+
+// a camera's world pose in a frame (frame = {R, t} or null for the rig itself)
+export function poseInFrame(rigR, rigC, f) {
+  if (!f) return { R: rigR, C: rigC };
+  return { R: M3.mul(f.R, rigR), C: add(M3.mv(f.R, rigC), f.t) };
 }
 
 // Re-derive intrinsics for an image of a different resolution than the calibration.
@@ -257,7 +318,8 @@ export function nudgedPose(baseR, baseC, n) {
 }
 export function applyNudge(cam) {
   const { R, C } = nudgedPose(cam.baseR, cam.baseC, cam.nudge);
-  cam.R = R; cam.C = C;
+  cam.rigR = R; cam.rigC = C;
+  ({ R: cam.R, C: cam.C } = poseInFrame(R, C, cam.framePose));
   applyIntrinsics(cam);
 }
 
@@ -268,14 +330,14 @@ export const isNudged = (cam) => isExtrNudged(cam) || isIntrNudged(cam);
 
 // roll/pitch/yaw (deg) of the camera body (x forward, y left, z up) in the internal z-up world
 export function bodyRPYdeg(cam) {
-  return M3.toRPY(M3.mul(cam.R, M3.T(R_BODY_FROM_OPTICAL))).map((v) => v / DEG);
+  return M3.toRPY(M3.mul(cam.rigR ?? cam.R, M3.T(R_BODY_FROM_OPTICAL))).map((v) => v / DEG);
 }
 
 // 4x4 (row-major nested) extrinsics in the user's original conventions
 export function exportExtrinsics(cam) {
   const { W, F, isW2C } = cam.extMeta;
-  const Ru = M3.mul(M3.T(W), M3.mul(cam.R, M3.T(F)));
-  const Cu = M3.mv(M3.T(W), cam.C);
+  const Ru = M3.mul(M3.T(W), M3.mul(cam.rigR ?? cam.R, M3.T(F)));
+  const Cu = M3.mv(M3.T(W), cam.rigC ?? cam.C);
   let R = Ru, t = Cu;
   if (isW2C) { R = M3.T(Ru); t = scale(M3.mv(R, Cu), -1); }
   const r = (v) => Math.round(v * 1e9) / 1e9;

@@ -22,8 +22,11 @@ Static, build-free web app: project camera images onto the ground plane (2D bird
 
 Conventions: world is z-up, ground is z = ground_height; internally cameras use the OpenCV optical frame and `cam.R` maps camera → world.
 
+Sequences: an optional `frames` list in the calibration gives per-frame rig → world poses (odometry) and images (`parseFrames` in `js/camera.js`, made relative to the first frame). `cam.rigR`/`cam.rigC` are the nudged pose on the rig, `cam.framePose` the current frame, `cam.R`/`cam.C` their composition (`applyNudge`). In `js/app.js`, `state.frames` always has at least one (implicit) frame, `state.frame` is the current one; lines have an optional `frame` name and are unique per (camera, frame, label) (`sameSlot`, `isActiveSlot`, `frameIdx`, `camAt(c, k)` for a camera posed in another frame). `?demo=seq` loads a 3-frame demo; `state.cmpFrame` drives the Preview's frame comparison (shader groups, `uGroups`).
+
 ## Testing
 - Serve with `python3 -m http.server 8000` and open `/?demo` (the Align tab, `/?demo&tab=align`, shows the table). The demo should report 20 / 31 pairs in tolerance; nudging the left camera by yaw −1.5°, pitch +1° gives 31 / 31.
+- Sequence demo `/?demo=seq&tab=align`: 226 / 337 pairs; locking all but `left` and *Auto-calibrate* gives 337 / 337 (left yaw −1.50°, pitch +1.00°).
 - Auto features on the demo: lock all cameras except `left`, then *Auto-calibrate* with the demo lines gives 31 / 31 (left yaw ≈ −1.5°, pitch ≈ +1°); *Auto-align ⟳* from no lines recovers left to within ~0.01° (RMS ≈ 1 cm). Snapped BEV lines land within ~1.5 cm of the true paint edge.
 - `js/demo.js` anti-aliases per axis (pixel footprint along x and y) so edges are as sharp as a real camera's; after changing the renderer, regenerate `examples/starter-kit/images/*.jpg` from `?demo` (JPEG q0.9) and rebuild the kit zip.
 - Camera maths can be tested in Node by importing `js/camera.js` directly (round-trip project/unproject, `correctedCalibration` re-parse).

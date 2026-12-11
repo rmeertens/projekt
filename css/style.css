@@ -121,6 +121,15 @@ body.tab-settings #img-canvas { cursor: grab; }
 .fade-tools input[type=range] { width: 220px; accent-color: var(--accent); }
 #preview-bar:not(.ab) .ab-only, #preview-bar:not(.fade) .fade-only, #preview-bar:not(.checker) .checker-only { display: none; }
 #btn-fade-play.on { background: #17405a; border-color: #1f5d82; }
+/* sequences: frame picker and frame comparison */
+.frame-nav { display: inline-flex; align-items: center; gap: 3px; font-size: 12px; color: var(--muted); }
+.frame-nav[hidden] { display: none; }
+.frame-nav button { padding: 2px 7px; }
+.frame-nav select { max-width: 140px; }
+.frame-nav .fn-count { margin-left: 3px; font-size: 11px; white-space: nowrap; }
+.annot-frames { padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--line); }
+#preview-bar.cmp.ab .ab-only:not(.fade-tools) { display: none; }
+#frame-cmp select { max-width: 120px; }
 #viewport { position: relative; min-height: 200px; background: #0b0d12; overflow: hidden; }
 body.tab-lines #viewport { border-left: 1px solid var(--line); }
 #gl, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
@@ -177,6 +186,8 @@ body.tab-settings #annot { border-left: 1px solid var(--line); }
 #groups-body table td { padding: 2px 4px; }
 #groups-body th.cam { text-align: center; white-space: nowrap; font-size: 11px; max-width: 64px; overflow: hidden; text-overflow: ellipsis; padding: 4px 2px; }
 #groups-body td:nth-last-child(2) { white-space: nowrap; font-size: 11.5px; }
+#groups-body th.cam small { display: block; font-size: 10px; color: var(--muted); }
+#groups-body th.cam.cur small { color: var(--accent); }
 #groups-body th.cam i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; margin-right: 3px; }
 #groups-body td.c { text-align: center; }
 #groups-body tr.drop td { background: #17405a55; }
