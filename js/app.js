@@ -705,6 +705,7 @@ async function loadFromUrl(url, extra = {}) {
 
 function setLines(lines) {
   state.lines = lines.filter((l) => l && l.camera != null && l.a && l.b).map((l) => ({ camera: String(l.camera), label: String(l.label ?? 'L1'), a: [+l.a[0], +l.a[1]], b: [+l.b[0], +l.b[1]] }));
+  resetHistory();
   saveLines();
 }
 function saveLines() { try { localStorage.setItem('projekt.lines', JSON.stringify(state.lines)); } catch {} }
@@ -911,6 +912,7 @@ function renderTabs() {
 }
 
 function selectCam(i) {
+  hideSameBar();
   state.activeCam = i;
   state.selectedLine = null;
   renderTabs();
@@ -1096,7 +1098,7 @@ function drawImageInner() {
     ctx.strokeStyle = oc.color; ctx.lineWidth = sel ? 2.5 : 1.6;
     polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     ctx.setLineDash([]);
-    if (sel || (state.selectedLabel == null && !ownLabels.has(l.label))) {
+    if (sel || !ownLabels.has(l.label)) {
       const vis = pts.filter(Boolean);
       const s = toScr(vis[Math.floor(vis.length / 2)]);
       tag(ctx, `${l.label} · ${l.camera}`, s[0], s[1] + 14, oc.color, '#000a');
@@ -1242,6 +1244,7 @@ imgCanvas.addEventListener('pointerdown', (e) => {
     return;
   }
   const vw = viewCam(c);
+  hideSameBar();
   drag = { kind: 'draw', a: toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? vw.height : vw.width))), b: null, sx: x, sy: y, hit };
 });
 imgCanvas.addEventListener('pointermove', (e) => {
@@ -1300,6 +1303,7 @@ imgCanvas.addEventListener('pointerup', () => {
         state.lines.push(line);
         state.selectedLine = null; state.selectedLabel = line.label;
         suggestLabel();
+        showSameBar(line, match);
         status(`${line.label} ${replaced ? 'replaced' : 'added'} in ${c.cam.name}${match ? ' (same line as in ' + state.lines.filter((l) => l.label === match && l !== line).map((l) => l.camera).join(', ') + ')' : ''}${warn} · click a line to edit it`, warn ? 'warn' : 'ok');
         onLinesChanged(true);
       }
@@ -1418,6 +1422,38 @@ function placeLinePop() {
   pop.style.left = left + 'px';
   pop.style.top = top + 'px';
 }
+// ---- "same line?" bar: right after drawing a line in the image, one click (or Enter)
+// gives it the label of another camera's line on the same paint
+const sameBar = { line: null, cands: [] };
+function hideSameBar() { sameBar.line = null; sameBar.cands = []; const el = $('same-bar'); if (el) el.hidden = true; }
+function showSameBar(line, matched) {
+  const el = $('same-bar');
+  const cands = matched ? [] : pairCandidates(line).slice(0, 3);
+  const mates = state.lines.filter((l) => l !== line && l.label === line.label).map((l) => l.camera);
+  if (!matched && !cands.length) return hideSameBar();
+  sameBar.line = line; sameBar.cands = cands;
+  el.innerHTML = '';
+  const txt = (t) => { const e = document.createElement('span'); e.innerHTML = t; el.appendChild(e); };
+  const btn = (t, title, fn, cls = '') => { const b = document.createElement('button'); b.textContent = t; b.title = title; b.className = cls; b.addEventListener('click', fn); el.appendChild(b); };
+  const dist = (d) => (d < 1 ? Math.round(d * 100) + ' cm' : d.toFixed(1) + ' m');
+  if (matched) {
+    txt(`<b>${esc(line.label)}</b>: same line as in ${esc(mates.join(', '))}.`);
+    btn('Not the same', 'Give this line a label of its own', () => { unpairLine(line); hideSameBar(); });
+  } else {
+    txt(`<b>${esc(line.label)}</b> is new. Same line as`);
+    cands.forEach((cnd, i) => btn(`${cnd.label} · ${cnd.cams.join(', ')} · ${dist(cnd.d)}${i === 0 ? ' ⏎' : ''}`,
+      `Give the line you just drew the label ${cnd.label}${i === 0 ? ' (Enter)' : ''}`, () => acceptSame(cnd.label), i === 0 ? 'primary' : ''));
+    txt('?');
+  }
+  btn('✕', 'Keep it as it is (Esc)', hideSameBar, 'x');
+  el.hidden = false;
+}
+function acceptSame(label) {
+  const l = sameBar.line;
+  hideSameBar();
+  if (l && state.lines.includes(l)) { pairLine(l, label); suggestLabel(); }
+}
+
 // second row of the popup: who this line is paired with, closest unpaired lines of other
 // cameras to pair it with, and unpair (rebuilt only when something changed)
 let pairRowKey = '';
@@ -1475,7 +1511,15 @@ function selectLine(line) {
 }
 
 window.addEventListener('keydown', (e) => {
-  if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey) return;
+  if (e.target.closest('input, textarea, select, dialog')) return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'z' || e.key === 'Z' || e.key === 'y')) {
+    undoLines(e.key === 'y' || e.shiftKey);
+    e.preventDefault();
+    return;
+  }
+  if (e.key === 'Enter' && sameBar.line && sameBar.cands.length && !e.metaKey && !e.ctrlKey) { acceptSame(sameBar.cands[0].label); e.preventDefault(); return; }
+  if (e.key === 'Escape' && sameBar.line) hideSameBar();
+  if (e.metaKey || e.ctrlKey) return;
   const l = state.selectedLine;
   if ((e.key === 'Delete' || e.key === 'Backspace') && l) { deleteSelectedLine(); e.preventDefault(); }
   else if (e.key === 'Escape' && l && !state.drawMode) { selectLine(null); }
@@ -1560,8 +1604,68 @@ function nextLabel() {
   return `L${n}`;
 }
 
-function onLinesChanged(full) {
+// ---- undo / redo of line changes (every committed change is one step)
+const lineHistory = { undo: [], redo: [], committed: '[]' };
+const snapLines = () => JSON.stringify(state.lines);
+function resetHistory() {
+  lineHistory.undo = []; lineHistory.redo = []; lineHistory.committed = snapLines();
+  updateUndoButtons();
+}
+function recordHistory() {
+  const now = snapLines();
+  if (now === lineHistory.committed) return;
+  lineHistory.undo.push(lineHistory.committed);
+  if (lineHistory.undo.length > 200) lineHistory.undo.shift();
+  lineHistory.redo = [];
+  lineHistory.committed = now;
+  updateUndoButtons();
+}
+function updateUndoButtons() {
+  const u = $('btn-undo'), r = $('btn-redo');
+  if (u) u.disabled = !lineHistory.undo.length;
+  if (r) r.disabled = !lineHistory.redo.length;
+}
+// what changed between two line lists, in words ("added L3 in front")
+function describeChange(from, to) {
+  const key = (l) => `${l.camera}\u0000${l.label}`;
+  const A = new Map(from.map((l) => [key(l), l])), B = new Map(to.map((l) => [key(l), l]));
+  const name = (l) => `${l.label} in ${l.camera}`;
+  let added = to.filter((l) => !A.has(key(l))), removed = from.filter((l) => !B.has(key(l)));
+  const moved = to.filter((l) => A.has(key(l)) && JSON.stringify(A.get(key(l))) !== JSON.stringify(l));
+  // the same line under another label: a relabel (pair / unpair / rename)
+  const same = (p, q) => p.camera === q.camera && p.a.join() === q.a.join() && p.b.join() === q.b.join();
+  const relabelled = [];
+  const done = new Set();
+  for (const l of added) {
+    const o = removed.find((r) => same(r, l));
+    if (!o) continue;
+    relabelled.push(`${o.label} → ${l.label} in ${l.camera}`);
+    removed = removed.filter((r) => r !== o);
+    done.add(l);
+  }
+  added = added.filter((l) => !done.has(l));
+  const part = (verb, xs) => (xs.length ? `${verb} ${xs.length <= 2 ? xs.map(name).join(', ') : xs.length + ' lines'}` : '');
+  const rel = relabelled.length ? `relabelled ${relabelled.length <= 2 ? relabelled.join(', ') : relabelled.length + ' lines'}` : '';
+  return [part('added', added), part('removed', removed), part('changed', moved), rel].filter(Boolean).join(', ') || 'no change';
+}
+function undoLines(redo = false) {
+  const [src, dst] = redo ? [lineHistory.redo, lineHistory.undo] : [lineHistory.undo, lineHistory.redo];
+  if (!src.length) return status(redo ? 'Nothing to redo.' : 'Nothing to undo.', 'warn');
+  const before = state.lines;
+  dst.push(lineHistory.committed);
+  lineHistory.committed = src.pop();
+  state.lines = JSON.parse(lineHistory.committed);
+  state.selectedLine = null; state.hoverLine = null;
+  hideSameBar();
+  // undo: describe what is taken back; redo: what is done again
+  status(`${redo ? 'Redone' : 'Undone'}: ${redo ? describeChange(before, state.lines) : describeChange(state.lines, before)}`, 'ok');
+  onLinesChanged(true, { record: false });
+  updateUndoButtons();
+}
+
+function onLinesChanged(full, { record = true } = {}) {
   if (full) {
+    if (record) recordHistory();
     saveLines(); renderTabs();
     // keep an automatic label suggestion free (e.g. after loading lines that use it)
     if ($('line-label').value.trim() === state.autoLabel && state.lines.some((l) => l.label === state.autoLabel)) suggestLabel();
@@ -2301,6 +2405,8 @@ $('btn-dl-calib2').addEventListener('click', downloadCalibration);
 $('btn-bake').addEventListener('click', bakeAdjustments);
 $('btn-reset-all').addEventListener('click', resetAll);
 $('btn-save-lines').addEventListener('click', () => download('ground_lines.json', { lines: state.lines }));
+$('btn-undo').addEventListener('click', () => undoLines(false));
+$('btn-redo').addEventListener('click', () => undoLines(true));
 $('btn-newlabel').addEventListener('click', () => { suggestLabel(); state.selectedLabel = state.autoLabel; state.selectedLine = null; updateResults(); drawImage(); requestRender(); });
 $('btn-clearcam').addEventListener('click', () => {
   const c = activeEntry();
@@ -2456,6 +2562,7 @@ async function loadDemo() {
   state.assign = {};
   for (const [name, canvas] of Object.entries(demo.images)) state.images.set(name, { name, source: canvas, width: canvas.width, height: canvas.height });
   state.lines = demo.lines;
+  resetHistory();
   saveLines();
   $('calib').value = JSON.stringify(demo.calib, null, 2);
   state.settings.blend = 'average'; $('set-blend').value = 'average';
@@ -2499,6 +2606,7 @@ async function loadFromLocation() {
   } finally { $('busy').hidden = true; }
   applySettings(urlSettings(params));
   renderAbSelects(); refreshMaterial();
+  resetHistory();
   return true;
 }
 window.addEventListener('hashchange', () => { if (new URLSearchParams(location.hash.slice(1)).get('b')) loadFromLocation(); });
@@ -2510,6 +2618,7 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
   let saved = null, savedLines = null;
   try { saved = localStorage.getItem('projekt.calib'); savedLines = JSON.parse(localStorage.getItem('projekt.lines') || 'null'); } catch {}
   if (Array.isArray(savedLines)) state.lines = savedLines;
+  resetHistory();
   if (saved) { $('calib').value = saved; applyCalibration({ refit: true }); }
   requestRender();
 })();
