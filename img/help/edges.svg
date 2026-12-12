@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 200" font-family="ui-sans-serif, system-ui, sans-serif" font-size="11">
+  <defs><marker id="ar2" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#5eead4"/></marker></defs>
+  <!-- top view of a painted line -->
+  <rect x="20" y="12" width="200" height="64" rx="4" fill="#4a505a"/>
+  <rect x="150" y="12" width="46" height="64" fill="#e8eaee"/>
+  <line x1="150" y1="8" x2="150" y2="80" stroke="#ffca3a" stroke-width="2.5"/>
+  <line x1="196" y1="8" x2="196" y2="80" stroke="#fb923c" stroke-width="2.5"/>
+  <!-- rough drawn line, snapped to the nearest edge -->
+  <line x1="166" y1="16" x2="174" y2="72" stroke="#5eead4" stroke-width="2" stroke-dasharray="5 4"/>
+  <path d="M 162 44 L 155 44" stroke="#5eead4" stroke-width="1.6" marker-end="url(#ar2)"/>
+  <text x="226" y="36" fill="#5eead4">your rough line</text>
+  <text x="226" y="50" fill="#5eead4">snaps to the nearest edge</text>
+  <line x1="222" y1="42" x2="178" y2="42" stroke="#5eead4" stroke-width="1" stroke-opacity=".6"/>
+  <!-- brightness profile across the line -->
+  <line x1="20" y1="168" x2="340" y2="168" stroke="#46526a"/>
+  <path d="M 20 158 L 138 158 C 146 158, 146 112, 154 112 L 192 112 C 200 112, 200 158, 208 158 L 340 158" fill="none" stroke="#dfe5ee" stroke-width="2"/>
+  <line x1="150" y1="96" x2="150" y2="170" stroke="#ffca3a" stroke-width="1" stroke-dasharray="3 3"/>
+  <line x1="196" y1="96" x2="196" y2="170" stroke="#fb923c" stroke-width="1" stroke-dasharray="3 3"/>
+  <text x="146" y="106" fill="#ffca3a" text-anchor="end">dark → light</text>
+  <text x="200" y="106" fill="#fb923c">light → dark</text>
+  <text x="180" y="186" fill="#8b96a8" text-anchor="middle">brightness across the paint: each side is an edge;</text>
+  <text x="180" y="199" fill="#8b96a8" text-anchor="middle">every camera snaps to the same side</text>
+</svg>

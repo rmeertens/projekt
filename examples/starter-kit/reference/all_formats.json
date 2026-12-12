@@ -1,0 +1,319 @@
+{
+  "_readme": "Every camera below is the SAME physical camera (the starter kit's \"front\"), written in a different supported convention. Load this file in Projekt: all frustums coincide. Keys starting with \"_\" are ignored.",
+  "world_up": "z",
+  "ground_height": 0,
+  "cameras": [
+    {
+      "name": "ros_translation_rpy",
+      "_note": "ROS camera body frame (x forward, y left, z up), pose of the camera in the world, roll/pitch/yaw in degrees, R = Rz(yaw)*Ry(pitch)*Rx(roll)",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "ros",
+        "translation": [
+          2.45,
+          0,
+          0.72
+        ],
+        "rpy_deg": [
+          0,
+          24,
+          0
+        ]
+      }
+    },
+    {
+      "name": "opencv_camera_to_world_matrix",
+      "_note": "OpenCV optical frame (x right, y down, z forward); 4x4 camera-to-world; intrinsics as a nested K",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "K": [
+          [
+            268,
+            0,
+            481.5
+          ],
+          [
+            0,
+            268,
+            318.2
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "opencv",
+        "matrix": [
+          [
+            0,
+            -0.406736643,
+            0.913545458,
+            2.45
+          ],
+          [
+            -1,
+            0,
+            0,
+            0
+          ],
+          [
+            0,
+            -0.913545458,
+            -0.406736643,
+            0.72
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "opencv_world_to_camera_matrix",
+      "_note": "4x4 world-to-camera (the usual \"extrinsic matrix\" [R|t]); intrinsics as a flat K",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "K": [
+          268,
+          0,
+          481.5,
+          0,
+          268,
+          318.2,
+          0,
+          0,
+          1
+        ],
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "world_to_camera",
+        "camera_frame": "opencv",
+        "matrix": [
+          [
+            0,
+            -1,
+            0,
+            0
+          ],
+          [
+            -0.406736643,
+            0,
+            -0.913545458,
+            1.654257505
+          ],
+          [
+            0.913545458,
+            0,
+            -0.406736643,
+            -1.945335988
+          ],
+          [
+            0,
+            0,
+            0,
+            1
+          ]
+        ]
+      }
+    },
+    {
+      "name": "opencv_rvec_tvec",
+      "_note": "What cv2.solvePnP / calibrateCamera return: world-to-camera rotation vector + translation",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "camera_matrix": [
+          [
+            268,
+            0,
+            481.5
+          ],
+          [
+            0,
+            268,
+            318.2
+          ],
+          [
+            0,
+            0,
+            1
+          ]
+        ],
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "world_to_camera",
+        "camera_frame": "opencv",
+        "rotation_vector": [
+          1.510689554,
+          -1.510689554,
+          0.981053268
+        ],
+        "translation": [
+          0,
+          1.654257505,
+          -1.945335988
+        ]
+      }
+    },
+    {
+      "name": "quaternion_wxyz",
+      "_note": "camera-to-world, quaternion in w, x, y, z order",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "opencv",
+        "translation": [
+          2.45,
+          0,
+          0.72
+        ],
+        "quaternion_wxyz": [
+          0.385117955,
+          -0.593029646,
+          0.593029646,
+          -0.385117955
+        ]
+      }
+    },
+    {
+      "name": "quaternion_xyzw",
+      "_note": "camera-to-world, quaternion in x, y, z, w order (ROS / Eigen coeffs / scipy)",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "kannala_brandt",
+        "intrinsics": [
+          268,
+          268,
+          481.5,
+          318.2
+        ],
+        "distortion_coeffs": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "opencv",
+        "translation": [
+          2.45,
+          0,
+          0.72
+        ],
+        "quaternion_xyzw": [
+          -0.593029646,
+          0.593029646,
+          -0.385117955,
+          0.385117955
+        ]
+      }
+    },
+    {
+      "name": "rotation_matrix",
+      "_note": "camera-to-world, 3x3 rotation matrix + camera position",
+      "width": 960,
+      "height": 640,
+      "intrinsics": {
+        "model": "fisheye",
+        "fx": 268,
+        "fy": 268,
+        "cx": 481.5,
+        "cy": 318.2,
+        "distortion": [
+          0.052,
+          -0.011,
+          0.0021,
+          -0.0002
+        ]
+      },
+      "extrinsics": {
+        "type": "camera_to_world",
+        "camera_frame": "opencv",
+        "translation": [
+          2.45,
+          0,
+          0.72
+        ],
+        "rotation_matrix": [
+          [
+            0,
+            -0.406736643,
+            0.913545458
+          ],
+          [
+            -1,
+            0,
+            0
+          ],
+          [
+            0,
+            -0.913545458,
+            -0.406736643
+          ]
+        ]
+      }
+    }
+  ]
+}

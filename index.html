@@ -1,0 +1,491 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Projekt — camera ground-projection check</title>
+<meta name="description" content="Project camera images onto the ground plane using their intrinsics and extrinsics, in 2D and 3D, and check whether ground lines align between cameras.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 26 L16 6 L28 26 Z' fill='none' stroke='%234fc3f7' stroke-width='3'/><circle cx='16' cy='6' r='3' fill='%23ffca3a'/></svg>">
+<link rel="stylesheet" href="css/style.css">
+<!-- Google tag (gtag.js): usage statistics, same property as meertens.dev. Only on the live site;
+     page_location leaves out the #b=… data of share links and ?config= / ?image= / ?lines= URLs. -->
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  if (/(^|\.)meertens\.dev$/.test(location.hostname)) {
+    const ga = document.createElement('script');
+    ga.async = true; ga.src = 'https://www.googletagmanager.com/gtag/js?id=G-XXWYNZC7YH';
+    document.head.appendChild(ga);
+    const q = new URLSearchParams(location.search);
+    for (const k of ['config', 'image', 'lines']) if (q.has(k)) q.set(k, '…');
+    gtag('js', new Date());
+    gtag('config', 'G-XXWYNZC7YH', { page_location: location.origin + location.pathname + (q.size ? '?' + q : '') });
+  }
+</script>
+<script type="importmap">
+{ "imports": { "three": "./vendor/three.module.js" } }
+</script>
+</head>
+<body>
+<header>
+  <div class="brand"><span class="logo">◭</span> Projekt <span class="sub">camera → ground plane alignment check</span></div>
+  <nav id="main-tabs" class="main-tabs">
+    <button data-tab="data" title="Start here: what Projekt does, demos, and loading your images, calibration or MCAP recording (key 1)">Data</button>
+    <button data-tab="preview" title="See the camera images on the ground and slide them over each other (key 2)">Preview</button>
+    <button data-tab="lines" title="Mark lines in the camera images and pair them across cameras (key 3)">Lines</button>
+    <button data-tab="align" title="Alignment of the paired lines, auto-calibration (key 4)">Align</button>
+    <button data-tab="settings" title="View, pass thresholds and line detection settings (key 5)">Settings</button>
+  </nav>
+  <div class="actions">
+    <span id="status"></span>
+    <a class="btn" href="examples/projekt-starter-kit.zip" download title="Example images + calibration to edit and replace with your own">⬇ Starter kit</a>
+    <div class="menu" id="demo-menu">
+      <button id="btn-demo" aria-haspopup="true" aria-expanded="false" title="Synthetic demos and real data from open driving datasets">Demos ▾</button>
+      <div class="menu-list" id="demo-list" hidden></div>
+    </div>
+    <button id="btn-share" class="primary">Share / download</button>
+    <button id="btn-help">How it works</button>
+  </div>
+</header>
+
+<main>
+  <aside id="sidebar">
+    <section>
+      <h2>Cameras <span class="hint">· Adjust to tweak extrinsics/intrinsics</span></h2>
+      <div id="nudge-bar" class="nudge-bar" hidden>
+        <span id="nudge-bar-msg">Cameras adjusted.</span>
+        <span class="seg" role="group" aria-label="Show the calibration before or after the adjustments" title="Show every view, line and number with the calibration as loaded (Before) or with your adjustments (After). Key B">
+          <button id="btn-show-before" aria-pressed="false">Before</button><button id="btn-show-after" aria-pressed="true">After</button>
+        </span>
+        <button id="btn-dl-calib2" class="primary" title="Download the calibration with the adjustments, in its original format">Download calibration</button>
+        <button id="btn-bake" title="Write the adjustments into the JSON editor above">Write to JSON</button>
+        <button id="btn-reset-all">Reset all</button>
+      </div>
+      <div id="cam-all-row" class="cam-all" hidden>
+        <label title="Show or hide all cameras"><input id="cam-all" type="checkbox" checked> all cameras</label>
+        <span id="cam-all-count" class="hint"></span>
+        <span class="hint">· <i>only</i> on a camera shows just that one</span>
+      </div>
+      <div id="cam-list" class="cam-list"><p class="empty">No cameras yet.</p></div>
+    </section>
+
+  </aside>
+
+  <div id="work">
+    <div id="home">
+      <div class="home-in">
+        <section class="hero">
+          <div class="hero-text">
+            <p class="eyebrow">Camera calibration check · runs in your browser</p>
+            <h1>Do your cameras agree about the ground?</h1>
+            <p class="lead">Projekt projects every camera image onto the ground plane using your intrinsics and extrinsics. Where cameras overlap, the painted lines on the road should land on top of each other. Projekt finds those lines, measures how far apart the copies are, turns the cameras until they agree, and writes the corrected calibration back in your own file format.</p>
+            <div class="hero-actions">
+              <button class="primary big" data-demo="nuscenes">▶ Open a real-world demo</button>
+              <button class="big" id="home-load">Load your own data ↓</button>
+            </div>
+            <p class="privacy">🔒 Nothing is uploaded: images, recordings and calibration stay on your computer.</p>
+          </div>
+          <figure class="hero-fig">
+            <img src="img/help/ghosting.svg" alt="Aligned versus doubled lines on the ground">
+            <figcaption>A calibration error shows as doubled paint: Projekt measures the angle and offset between the copies.</figcaption>
+          </figure>
+        </section>
+
+        <section class="steps" aria-label="How it works">
+          <button class="step" data-go="data"><b>1</b><span><strong>Load</strong>Images + calibration JSON, a folder or <code>.zip</code>, or an MCAP recording.</span></button>
+          <button class="step" data-go="preview"><b>2</b><span><strong>Preview</strong>Every camera on the ground in 2D and 3D. Fade or difference two cameras to spot ghosting.</span></button>
+          <button class="step" data-go="lines"><b>3</b><span><strong>Lines</strong>Mark painted lines, or find them all automatically and pair them across cameras and frames.</span></button>
+          <button class="step" data-go="align"><b>4</b><span><strong>Align</strong>See how far apart the copies are, auto-calibrate, and download the corrected calibration.</span></button>
+        </section>
+
+        <section class="home-sec">
+          <h2>Try a demo</h2>
+          <div id="demo-cards" class="demo-cards"></div>
+        </section>
+
+        <section class="home-sec" id="load-sec">
+          <h2>Load your data</h2>
+          <div id="home-loaded" class="loaded-card" hidden></div>
+          <div class="load-grid">
+            <div>
+              <label id="drop" class="drop">
+                <input id="file-input" type="file" multiple accept="image/*,.json,application/json,.zip,application/zip,.mcap">
+                <span class="drop-icon">⇣</span>
+                <strong>Drop files here, or click to choose</strong>
+                <span>Images + calibration JSON, a folder (<a href="#" id="btn-folder">pick a folder</a>), a <code>.zip</code>, a bundle <code>.json</code>, or an <code>.mcap</code> recording. You can also drop anywhere on the page.</span>
+              </label>
+              <input id="folder-input" type="file" webkitdirectory multiple hidden>
+              <div class="url-row">
+                <input id="url-input" type="url" placeholder="…or load from a URL (JSON, bundle, .zip or .mcap)">
+                <button id="btn-url">Load</button>
+              </div>
+              <p id="demo-note" class="kit-hint demo-note" hidden></p>
+              <div id="unmatched"></div>
+            </div>
+            <ul class="formats">
+              <li><b>Images + <code>calibration.json</code></b>: one entry per camera with intrinsics (pinhole with OpenCV distortion, or fisheye) and extrinsics (matrix, quaternion, roll/pitch/yaw…). Images are matched by the <code>image</code> file name, otherwise by order. The <a href="examples/projekt-starter-kit.zip" download>starter kit</a> has an example and every accepted format.</li>
+              <li><b>Sequences</b>: add a <code>frames</code> list with the vehicle pose (odometry) and the images of each moment. Try the <a href="?demo=seq" data-demo="seq">demo sequence</a>.</li>
+              <li><b>MCAP recordings</b> (ROS 1, ROS 2, Foxglove): pick the camera topics (images, or <code>CompressedVideo</code> in h264 / h265 / vp9 / av1); intrinsics come from <code>camera_info</code> or <code>CameraCalibration</code>, the camera mounts and vehicle odometry from <code>/tf</code> and <code>/tf_static</code>. Only the chunks around the chosen moments are read, so large recordings are fine. <a href="#" id="mcap-sample">Try a sample recording</a> (nuScenes, 2.4 MB).</li>
+            </ul>
+          </div>
+          <div id="mcap-panel" class="mcap-panel" hidden></div>
+        </section>
+
+        <section class="home-sec" id="calib-sec">
+          <h2>Calibration <span class="hint">(JSON)</span></h2>
+          <p class="sec-hint">The calibration in use. Edit it and press <i>Apply</i> (Ctrl/⌘ Enter), or paste your own. Your adjustments from the other tabs are written into it by <i>Download</i>.</p>
+          <textarea id="calib" spellcheck="false" placeholder="Paste calibration JSON, drop a .json file, or click “Template”."></textarea>
+          <div class="row">
+            <button id="btn-apply" class="primary">Apply</button>
+            <button id="btn-template">Template</button>
+            <button id="btn-export" title="Download the calibration with your adjustments written in, in its original format">Download</button>
+          </div>
+          <div id="calib-msg" class="msg"></div>
+        </section>
+        <footer class="home-foot">Projekt by <a href="https://meertens.dev" target="_blank" rel="noopener">meertens.dev</a> · <a href="#" id="home-help">How it works</a> · <a href="https://github.com/rmeertens/projekt" target="_blank" rel="noopener">source</a></footer>
+      </div>
+    </div>
+    <div id="preview-bar" class="toolbar">
+      <span class="frame-nav" hidden title="Frame of the sequence (vehicle pose from odometry + that moment's images). Keys [ and ]"><button class="fn-prev" title="Previous frame ([)">◀</button><select aria-label="Frame"></select><button class="fn-next" title="Next frame (])">▶</button><span class="fn-count"></span></span>
+      <label id="all-frames" hidden title="Project every frame of the sequence onto the ground at once, all shown cameras: with a good calibration and odometry the paint of all frames lands on the same spot (sharp); blur or doubled paint shows where calibration or odometry is off. Blend Tinted colours each frame."><input id="set-all-frames" type="checkbox"> All frames</label>
+      <label id="frame-cmp" hidden title="Compare two versions of the ground image, all shown cameras together: the initial calibration (as loaded, without your adjustments) with the adjusted one, or the current frame with another frame of the sequence. The A/B modes (fade, difference) then compare the two">Compare <select id="set-cmp-frame"></select></label>
+      <label>Blend
+        <select id="set-blend">
+          <option value="average">Average (feathered)</option>
+          <option value="tinted">Tinted per camera</option>
+          <option value="checker">Checkerboard</option>
+          <option value="nearest">Nearest camera</option>
+          <option value="difference">Difference A vs B</option>
+          <option value="diffall">Difference, all overlaps</option>
+          <option value="fade">Fade A ↔ B (slider)</option>
+        </select>
+      </label>
+      <label class="ab-only">A <select id="set-a"></select></label>
+      <button id="btn-swap-ab" class="ab-only" title="Swap A and B">⇄</button>
+      <label class="ab-only">B <select id="set-b"></select></label>
+      <span class="fade-only fade-tools" title="Slide from camera A to camera B where both see the ground">A <input id="set-fade" type="range" min="0" max="1" step="0.01" value="0.5"> B
+        <button id="btn-fade-play" title="Fade back and forth between A and B">▶ Play</button></span>
+      <label class="checker-only">Checker (m) <input id="set-checker" type="number" step="0.1" min="0.05" value="1"></label>
+      <label class="pv-lines" title="Show the marked lines on the 2D and 3D views (L)"><input id="set-pv-lines" type="checkbox" checked> Lines</label>
+      <span id="blend-hint" class="hint"></span>
+    </div>
+    <div id="viewport">
+      <canvas id="gl"></canvas>
+      <canvas id="overlay"></canvas>
+      <div id="pane2d" class="pane"><span class="pane-title">2D · bird's-eye <button class="pane-full" data-full="2d" title="Only this view, full screen (F)">⛶</button></span></div>
+      <div id="pane3d" class="pane"><span class="pane-title">3D <button class="pane-full" data-full="3d" title="Only this view, full screen (F)">⛶</button></span></div>
+      <div class="layout-switch">
+        <button data-layout="2d">2D</button><button data-layout="split" class="on">Split</button><button data-layout="3d">3D</button>
+        <button id="btn-fit" title="Fit views to the cameras">Fit</button>
+        <button id="btn-full" title="Full screen (F); Esc to leave">⛶</button>
+        <button id="btn-draw" title="Draw a line on the ground in the 2D view: it is added to every camera that sees it (Esc to stop)">✎ Draw line</button>
+        <label class="snap" title="Snap the drawn line to the nearest light/dark edge (e.g. one side of a painted line) as each camera sees it; every camera takes the same side"><input id="bev-snap" type="checkbox" checked> snap to edge</label>
+      </div>
+      <div id="readout"></div>
+      <div id="busy" hidden>Rendering demo images…</div>
+    </div>
+
+    <div id="annot">
+        <div class="annot-bar">
+          <span class="frame-nav annot-frames" hidden title="Frame of the sequence (vehicle pose from odometry + that moment's images). Keys [ and ]"><button class="fn-prev" title="Previous frame ([)">◀</button><select aria-label="Frame"></select><button class="fn-next" title="Next frame (])">▶</button><span class="fn-count"></span></span>
+          <div id="cam-tabs" class="tabs"></div>
+          <div class="view-tools">
+            <div id="img-mode" class="seg" title="Show the camera image as recorded, or rectified (distortion removed, straight lines stay straight). Shortcut: R">
+              <button data-mode="raw" class="on">Raw</button><button data-mode="rect">Rectified</button>
+            </div>
+            <label class="snap" title="Snap lines you draw to the nearest light/dark edge (e.g. one side of a painted line)"><input id="img-snap" type="checkbox" checked> snap to edge</label>
+            <label class="snap" title="Draw the light/dark edges the line detector finds in this camera (yellow)"><input id="img-det" type="checkbox"> edges</label>
+            <label id="rect-fov-wrap" hidden title="This camera sees more than a distortion-free (pinhole) image can hold. The rectified view shows the whole image up to this field of view; the outer edge beyond it is cut off.">Max FOV <input id="rect-fov" type="number" value="160" min="20" max="170" step="5">°</label>
+          </div>
+        </div>
+        <div class="annot-tools">
+          <div id="tool-seg" class="seg tool-seg" role="toolbar" aria-label="Line tool">
+            <button data-tool="select" title="Select (V): click a line to select it, drag a box around lines to select several (Shift adds). Drag a selected line to move it, its end handles to adjust it; Del deletes the selection.">⬚ Select</button>
+            <button data-tool="draw" class="on" title="Draw (D): drag along a painted ground line to add it; every drag adds the next line. Click a line to select it.">✎ Draw</button>
+            <button data-tool="erase" title="Erase (E): click a line, or drag across lines, to delete them (⌘Z / Ctrl+Z brings them back)">⌫ Erase</button>
+          </div>
+          <div class="find-tools">
+            <button id="btn-findlines" class="primary" title="Detect the painted lines in every camera (and frame) and add those seen by two or more cameras, paired, as auto 1, auto 2… Your own lines are kept; earlier auto lines are replaced. Cameras are not moved.">⚡ Find all lines</button>
+            <button id="btn-findpoints" title="Find corners on the road (paint corners, dash ends, cracks, manhole covers) that two or more cameras or frames see, matched by how the ground around them looks, and add them as pt 1, pt 2… Earlier points are replaced. Cameras are not moved.">⌖ Find points</button>
+            <button id="btn-clear-auto2" title="Delete every line labelled 'auto …' and every point 'pt …' (in all cameras)">Clear auto</button>
+          </div>
+          <div class="label-tools">
+            <label>Line label <input id="line-label" value="L1" size="8"></label>
+            <button id="btn-undo" title="Undo the last line change (⌘Z / Ctrl+Z)" disabled>↶</button>
+            <button id="btn-redo" title="Redo (⇧⌘Z / Ctrl+Y)" disabled>↷</button>
+            <button id="btn-newlabel" title="Next unused label">+ new</button>
+            <button id="btn-clearcam" title="Delete all lines in this camera">Clear</button>
+          </div>
+        </div>
+        <div id="img-wrap">
+          <canvas id="img-canvas"></canvas>
+          <div id="same-bar" hidden></div>
+          <div id="multi-bar" hidden><span id="mb-text"></span><button id="mb-snap" title="Snap every selected line to the nearest light/dark edge">⌖ Snap</button><button id="mb-del" title="Delete the selected lines (Del)">🗑 Delete</button><button id="mb-x" class="x" title="Clear the selection (Esc)">✕</button></div>
+          <div id="line-pop" hidden>
+            <input id="lp-label" size="7" title="Label of this line (Enter to rename)">
+            <button id="lp-snap" title="Snap this line to the nearest light/dark edge">⌖ Snap</button>
+            <button id="lp-del" title="Delete this line (Del)">🗑</button>
+            <div id="lp-pair"></div>
+          </div>
+          <div id="img-hint">Drag along a painted ground line to add it; every drag adds the next line (it gets the label of another camera's line on the same paint, else a new one) · click a line to select it, then click another camera's dashed line to pair them · drag the selected line's end handles to adjust, Alt-drag to move · ⌘Z / Ctrl+Z undoes, ⇧⌘Z redoes · arrows nudge, Del deletes, Esc deselects · wheel zooms, right-drag pans, double-click fits · R: raw / rectified. Mark the <b>same label</b> in two or more cameras to compare them.</div>
+        </div>
+      </div>
+    <div id="groups">
+      <div class="panel-head">
+        <h2>Line pairs</h2>
+        <label class="hint"><input id="grp-unpaired" type="checkbox"> only unpaired</label>
+      </div>
+      <p class="panel-hint">One row per label, one column per camera; a dot is that line in that camera. Click a dot to open it. With a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row: lines in the same row are compared.</p>
+      <div id="groups-body"></div>
+    </div>
+    <div id="results">
+        <div class="results-head">
+          <h2>Line alignment</h2>
+          <div>
+            <button id="btn-save-lines" title="Download line annotations">Save lines</button>
+          </div>
+        </div>
+        <div class="auto-tools">
+          <div class="cal-step">
+            <div class="cal-num">1</div>
+            <div class="cal-body">
+              <b>Pick the reference.</b> Locked cameras (🔒) stay exactly where they are; every unlocked camera is turned until its lines match theirs. Click a camera to switch it between <i>fixed</i> and <i>adjusted</i>:
+              <div id="cal-cams" class="cal-cams"></div>
+              <div class="opt-params">
+                <span title="Which extrinsics the unlocked cameras may change">Unlocked cameras may change:</span>
+                <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
+                <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
+                <label><input id="opt-roll" type="checkbox" checked>roll</label>
+                <label><input id="opt-x" type="checkbox">x</label>
+                <label><input id="opt-y" type="checkbox">y</label>
+                <label><input id="opt-z" type="checkbox">z</label>
+              </div>
+            </div>
+          </div>
+          <div class="cal-step">
+            <div class="cal-num">2</div>
+            <div class="cal-body">
+              <b>Run one of the two.</b> Both only move the unlocked cameras; <i>Undo</i> puts them back.
+              <div class="cal-card">
+                <button id="btn-autocal" class="primary" title="Turn the unlocked cameras until the already paired lines coincide on the ground">Auto-calibrate</button>
+                <div><b>Uses your paired lines.</b> Takes the lines that already have the same label in two or more cameras (the table below, your own and <i>auto</i> ones) and turns the unlocked cameras until those copies land on top of each other on the ground. The lines themselves are not changed. <span id="cal-info-lines" class="cal-info"></span></div>
+              </div>
+              <div class="cal-card">
+                <button id="btn-autoalign" class="primary" title="Find painted lines, pair them across cameras, calibrate; three rounds">Auto-align ⟳</button>
+                <div><b>Needs no lines.</b> Finds the painted lines in every camera itself, pairs those seen by two cameras (as <i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (<span id="cal-tols">40 → 20 → 10 cm</span>): once the cameras are closer, wrong pairs drop out. Your own lines are kept and used too; earlier <i>auto</i> lines are replaced. A camera whose correction would exceed 5° or 0.5 m is put back and left alone: such jumps come from wrongly paired lines.
+                  <label class="cal-tol" title="How far apart (m) the same line may land in two cameras to still be paired; the first round uses this, later rounds half and a quarter">first round pairs lines ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m apart</label>
+                </div>
+              </div>
+              <div class="cal-card">
+                <button id="btn-autopoints" title="Find ground points seen by two or more cameras and add them as pt 1, pt 2…; then Auto-calibrate">Auto-detect points</button>
+                <div><b>Matching points instead of lines.</b> Finds corners on the road (paint corners, dash ends, cracks, manhole covers) in every camera's ground image and pairs those that look the same in two or more cameras or frames (as <i>pt 1, pt 2…</i>, within the pairing distance above). A point pins both directions, so it helps where the paint runs one way. <i>Auto-calibrate</i> then uses them together with the lines.
+                  <label class="cal-tol" title="Auto-align also matches ground points in every round"><input id="set-align-points" type="checkbox"> Auto-align uses points too</label>
+                </div>
+              </div>
+              <div class="row"><button id="btn-undo-cal" hidden title="Put the cameras back where they were before the last Auto-calibrate / Auto-align">↶ Undo calibration</button></div>
+              <div id="auto-msg" class="msg"></div>
+            </div>
+          </div>
+          <div class="cal-step">
+            <div class="cal-num">3</div>
+            <div class="cal-body">
+              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>Fade A ↔ B</i>, or <i>Compare → initial calibration</i> for before / after). Keep it with <i>Download calibration</i> in the camera list.
+              <details class="cal-more">
+                <summary>Only find lines, without moving cameras</summary>
+                <div class="row">
+                  <button id="btn-autolines" title="Find painted lines in every camera and pair up those seen by two or more cameras">Auto-propose lines</button>
+                  <button id="btn-clear-auto" title="Remove all lines labelled 'auto …'">Clear auto</button>
+                </div>
+                <p>Adds the painted lines seen by two or more cameras as <i>auto 1, auto 2…</i> so you can check them (and delete wrong ones) in the Lines tab before running <i>Auto-calibrate</i>.</p>
+              </details>
+            </div>
+          </div>
+        </div>
+        <div id="results-body"><p class="empty">Mark the same ground line in two or more cameras to compare where they project.</p></div>
+      </div>
+    <div id="settings-panel">
+      <section>
+        <h2>View</h2>
+        <div class="grid2">
+          <label>Max range (m)<input id="set-range" type="number" step="1" min="1" value="15"></label>
+          <label>Ground z (m)<input id="set-ground" type="number" step="0.01" value="0"></label>
+          <label title="Sequences: which ground each frame projects onto. Follows the path: one road surface for all frames whose height follows the vehicle's path (the ground under each frame's pose, level across the road), so a road that climbs does not move the paint between frames. Each frame's pose: every frame its own plane, tilted with the vehicle (also with its body pitch and roll). One flat plane: the first frame's ground for every frame. Auto: each frame's pose when the odometry has no height (every frame at the same height while the vehicle tilts, as in nuScenes), otherwise follows the path.">Ground in a sequence
+            <select id="set-ground-mode"><option value="auto">auto</option><option value="path">follows the path</option><option value="rig">each frame's pose</option><option value="flat">one flat plane</option></select>
+            <span id="ground-mode-hint" class="hint"></span>
+          </label>
+          <label>2D “up” is
+            <select id="set-up"><option value="x">+X (vehicle forward)</option><option value="y">+Y (map north)</option></select>
+          </label>
+          <label>Grid (m)<input id="set-gridstep" type="number" step="0.5" min="0.1" value="1"></label>
+        </div>
+        <div class="checks">
+          <label><input id="set-grid" type="checkbox" checked> grid on ground</label>
+          <label><input id="set-imggrid" type="checkbox"> ground grid in images</label>
+          <label><input id="set-frustums" type="checkbox" checked> camera frustums</label>
+          <label><input id="set-labels" type="checkbox" checked> line labels</label>
+        </div>
+      </section>
+      <section>
+        <h2>Alignment check</h2>
+        <div class="grid2">
+          <label>Pass: angle ≤ (°)<input id="set-thr-angle" type="number" step="0.1" min="0" value="1"></label>
+          <label>Pass: offset ≤ (m)<input id="set-thr-dist" type="number" step="0.01" min="0" value="0.05"></label>
+          <label title="Far lines are softer priors: the offset a line may have doubles at this distance from its camera (×5 at twice the distance; it grows with the distance squared, like the ground size of a pixel). Used by the pass check, by auto-calibrate and auto-align (a far line's offset counts less). 0: every line the same.">Far lines: offset ×2 at (m)<input id="set-far-d" type="number" step="1" min="0" value="10"></label>
+        </div>
+      </section>
+      <section>
+        <h2>Line detection <span class="hint">· used by auto-propose, auto-align and snapping; the image shows what is detected</span></h2>
+        <div class="sliders" id="det-settings"></div>
+        <div class="row"><button id="btn-det-reset">Reset to defaults</button><span id="det-count" class="hint"></span></div>
+      </section>
+      <section>
+        <h2>Line matching</h2>
+        <div class="sliders" id="match-settings"></div>
+      </section>
+    </div>
+  </div>
+</main>
+
+<dialog id="help">
+  <form method="dialog"><button class="close">×</button></form>
+  <h2>How it works</h2>
+  <p>Every pixel of the ground plane (<code>z = ground height</code>, world +Z up) is projected into each camera with its intrinsics, distortion and extrinsics, and the camera images are blended there. If the calibration is right, painted lines seen by several cameras land on top of each other.</p>
+  <div class="figs">
+    <figure><img src="img/help/project.svg" alt="A ground point seen by two cameras" loading="lazy"><figcaption>Each point of the ground is projected into every camera that sees it; that camera's pixel colours the ground there.</figcaption></figure>
+    <figure><img src="img/help/ghosting.svg" alt="Aligned versus doubled lines" loading="lazy"><figcaption>With a correct calibration a painted line from two cameras lands in one place. A calibration error shows as a doubled line: an angle and an offset between the copies.</figcaption></figure>
+  </div>
+  <ol>
+    <li><b>Load</b> (<b>Data</b> tab, key <kbd>1</kbd>; it is also the start page) your images and a calibration JSON (format below), an MCAP recording, or open one under <i>Demos</i>: the synthetic surround view (its left camera is deliberately off by 1.5° yaw and 1° pitch), the synthetic sequence, or excerpts of the open datasets nuScenes, Argoverse 2 and KITTI (several cameras, several frames with odometry, the calibration as published; non-commercial licenses, see the note in the Data panel). <i>MCAP</i> (<code>.mcap</code>, ROS 1, ROS 2 or Foxglove/protobuf/JSON): drop it on the page and pick the topics: the image topics are the cameras, their <code>camera_info</code> gives the intrinsics, <code>/tf_static</code> the camera mounts on the vehicle (rig) frame, <code>/tf</code> the odometry; choose how many moments (frames) to take.</li>
+    <li><b>Look</b> (<b>Preview</b> tab, key <kbd>2</kbd>) at the 2D bird's-eye view and the 3D view. <i>Fade A ↔ B</i> slides from one camera to another where both see the ground (drag the slider or press <i>Play</i>): anything that moves while you slide is misaligned. <b>⛶</b> next to a view's title (or <kbd>F</kbd>) shows it full screen; <kbd>Esc</kbd> leaves. <i>Tinted</i> or <i>Difference A vs B</i> blending also makes ghosting obvious: doubled lines mean misalignment. <i>Difference, all overlaps</i> does that for every place where two or more cameras see the ground at once (most rigs overlap only pairwise at the edges): grey where they agree, a camera's own colour where only it sees paint. <i>Compare → initial calibration</i> puts the calibration as loaded (A) against your adjusted one (B), all shown cameras at once: <i>Fade</i> slides from before to after, <i>Difference</i> shows red where only the initial one puts paint and cyan where only the adjusted one does. The <i>Lines</i> checkbox (or <kbd>L</kbd>) shows or hides the marked lines on the Preview's views, so you can judge the images alone. The Preview draws the lines of the frames whose images it shows (the current one, the compared one, or every frame with <i>All frames</i>), each cut off where its camera's ground image ends (<i>Max range</i>); the Lines and Align tabs show the lines of every frame.
+      <div class="figs">
+        <figure><img src="img/help/bev_before.webp" alt="Bird's-eye view with a misaligned camera" loading="lazy"><figcaption>Demo, bird's-eye view (tinted): the left camera (green) is off by 1.5° yaw and 1° pitch, so its lines and the checkerboard appear doubled.</figcaption></figure>
+        <figure><img src="img/help/bev_after.webp" alt="Bird's-eye view after calibration" loading="lazy"><figcaption>The same view after auto-calibration: every line and the checkerboard line up.</figcaption></figure>
+      </div></li>
+    <li><b>Measure</b> (<b>Lines</b> tab, key <kbd>3</kbd>): in the camera image, drag along a ground line. Mark the same physical line (same label) in other cameras. The table lists the angle and offset between their ground projections. Dashed curves show where <i>other</i> cameras think that line is, reprojected into the current image.
+      <div class="figs one"><figure><img src="img/help/compare.svg" alt="Comparing a line marked in two cameras" loading="lazy"><figcaption>The same line (label L1) marked in two images is projected onto the ground; the table reports the angle and offset between the copies.</figcaption></figure></div></li>
+    <li><b>Faster marking</b>: <i>⚡ Find all lines</i> (Lines tab, above the image; also <i>Auto-propose lines</i> in the Align tab) finds straight light/dark edges (each side of a painted line is its own edge) in each camera's own ground projection, refines them to sub-pixel accuracy in the original image, and pairs those seen by two or more cameras (labels <i>auto 1, 2…</i>). Or click <i>✎ Draw line</i> and drag along a line in the 2D view: it is added to every camera that sees it, snapped to the nearest edge as each camera sees it (the same side of the paint in every camera). Switch <i>Raw / Rectified</i> (or press <kbd>R</kbd>) to mark lines in an undistorted view.
+      <div class="figs">
+        <figure><img src="img/help/edges.svg" alt="Edges of a painted line" loading="lazy"><figcaption>Lines follow light/dark edges. A painted stripe has two: snapping moves your rough line onto the nearest one, and every camera takes the same side.</figcaption></figure>
+        <figure><img src="img/help/autolines.webp" alt="Auto-proposed lines" loading="lazy"><figcaption>Auto-proposed edges in the front camera (solid) and where the other cameras put the same edges (dashed).</figcaption></figure>
+        <figure><img src="img/help/raw.webp" alt="Raw fisheye image" loading="lazy"><figcaption><i>Raw</i>: the image as the fisheye recorded it; straight lines look bent.</figcaption></figure>
+        <figure><img src="img/help/rect.webp" alt="Rectified image" loading="lazy"><figcaption><i>Rectified</i>: distortion removed, straight lines stay straight and far ground is larger.</figcaption></figure>
+      </div></li>
+    <li><b>Tools</b> (Lines tab, above the image): <i>⬚ Select</i> (<kbd>V</kbd>) clicks a line to select it or drags a box to select several (Shift adds); drag a selected line, or the whole selection, to move it, and <kbd>Del</kbd> deletes them. <i>✎ Draw</i> (<kbd>D</kbd>) adds a line with every drag. <i>⌫ Erase</i> (<kbd>E</kbd>) deletes the line you click, or every line you drag across; <kbd>⌘Z</kbd> brings them back.</li>
+    <li><b>Edit lines</b>: lines you draw in the image snap to the nearest light/dark edge (<i>snap to edge</i>). Click a line to select it, in the image or in the 2D/3D view, or click its row in the table; a small bar lets you rename it, snap it, delete it, or <b>pair</b> it. <b>Pairing</b> (giving lines in different cameras the same label) can be done three ways: the bar lists the closest lines of other cameras (<i>L3 · 12 cm</i>), one click pairs; or, with a line selected, click another camera's dashed line in the image; or select a line in the 2D/3D view and Shift-click another camera's line there. <i>Unpair</i> gives a line a label of its own again. Clicking a dashed line with nothing selected makes its label the one for your next drag. Each drag adds one new line, so you can mark several lines in a row; <kbd>⌘Z</kbd> / <kbd>Ctrl+Z</kbd> (or ↶) undoes a line you got wrong, <kbd>⇧⌘Z</kbd> / <kbd>Ctrl+Y</kbd> (or ↷) redoes. Every line change can be undone: drawing, deleting, pairing, snapping, auto-propose. Its label is picked for you: the label of a line another camera already has on the same stretch of paint (within <i>match ≤</i>), else the next free one. If it got a new label but another camera has a line close by, a bar at the top of the image asks <i>Same line as L3 · front · 42 cm?</i>: click it or press <kbd>Enter</kbd> to pair them. If it was paired automatically, the bar offers <i>Not the same</i>. Dashed lines of other cameras that this camera does not have yet are always labelled. To give a line a specific label, type it in <i>Line label</i> or click a label chip first; a line with that label in the same camera is then replaced. Drag the selected line's end handles to adjust it, Alt-drag to move it, arrow keys nudge it (Shift: ×10), <kbd>Del</kbd> deletes, <kbd>Esc</kbd> deselects.</li>
+    <li><b>Pair lines</b> in the <i>Line pairs</i> table of the Lines tab: one row per label, one column per camera, a dot per marked line. Click a dot to open that line; with a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row. <i>only unpaired</i> lists the lines that no other camera has yet.</li>
+    <li><b>Show / hide cameras</b> with the boxes in the camera list (<i>all cameras</i> toggles every one; <i>only</i> on a camera, or Alt-click its box, shows just that camera, and <i>all</i> brings the others back). Lines of hidden cameras are kept but not drawn, compared, or used for auto-calibration.</li>
+    <li><b>Ground points</b>: <i>⌖ Find points</i> (Lines tab; <i>Auto-detect points</i> in the Align tab) finds corners on the road (paint corners, dash ends, cracks, manhole covers) seen by two or more cameras or frames, matched by how the ground around them looks, and adds them as <i>pt 1, pt 2…</i> (a dot in the 2D/3D views, a ring in the image). Auto-calibrate uses them like lines; a point fixes the position along a line too. Tick <i>Auto-align uses points too</i> to match points in every Auto-align round. <i>Clear auto</i> removes them; <kbd>E</kbd> erases a wrong one.</li>
+    <li><b>Auto-calibrate or Auto-align</b> (<b>Align</b> tab, key <kbd>4</kbd>). First pick the reference: click cameras to make them <i>fixed</i> (🔒; they never move) or <i>adjusted</i> (↻). Then:
+      <ul>
+        <li><i>Auto-calibrate</i> uses the lines that are <b>already paired</b> (same label in two or more cameras, your own and <i>auto</i> ones) and turns the adjusted cameras (by default yaw, pitch and roll) until those copies land on top of each other on the ground, robust to a few wrong pairs. The lines are not changed.</li>
+        <li><i>Auto-align ⟳</i> needs <b>no lines</b>: it finds the painted lines in every camera, pairs those seen by two cameras (<i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (40 → 20 → 10 cm by default), since wrong pairs drop out once the cameras are closer. Raise the first-round distance if your cameras are far off.</li>
+      </ul>
+      Both write the result into the cameras' adjustment sliders; <i>Undo calibration</i> puts them back. <i>Only find lines</i> (Auto-propose) adds the auto lines without moving any camera, so you can check them first. Double-click a row of the table to open that line in the Lines tab.</li>
+    <li><b>Sequences</b>: shots taken while driving, each with the vehicle pose from odometry (a <code>frames</code> list in the calibration, see below; try the <i>demo sequence</i> in the Data panel). Step through the frames with ◀ ▶ or <kbd>[</kbd> <kbd>]</kbd>; the views move along with the vehicle and the white path shows where it went. In the Preview tab, <i>All frames</i> projects every frame onto the ground at once, all shown cameras: with a good calibration and odometry the paint of every frame lands on the same spot and stays sharp, blurred or doubled paint shows where they disagree (Blend <i>Tinted</i> gives each frame its own colour). <i>Compare → frame …</i> compares the current frame with another one: <i>Fade</i> slides between the two surround views (with a good calibration and odometry the paint stands still), <i>Difference</i> colours what moved. Each frame projects onto the road under the vehicle, not one flat plane at the first frame's height: a road that climbs 20 cm would otherwise move paint 10 m away by about a metre between frames. <i>Settings → Ground in a sequence</i>: <i>follows the path</i> (one road surface for all frames, each frame's tilted ground plane blended along the path), <i>each frame's pose</i> (every frame its own plane; used by <i>auto</i> when the odometry has no height, as in nuScenes) or <i>one flat plane</i>. Lines are marked per camera <i>and</i> frame; the same paint marked in another frame (even by the same camera) is shown dashed and pairs like a line of another camera, and Auto-propose, Auto-calibrate and Auto-align use every frame.</li>
+    <li><b>Tune</b> the line detection in the <b>Settings</b> tab (key <kbd>5</kbd>): the camera image there shows the edges the detector finds (yellow) and updates while you drag the sliders for contrast, length, range and the other parameters (or type a value next to them). <i>Method</i> picks how straight edges are found: the oriented <i>Hough transform</i> (default; best at long, faint and dashed lines), <i>region growing</i> (LSD-style; fewest false lines from texture), <i>edge chains</i> (EDLines-style; fastest, follows each edge exactly) or <i>RANSAC</i>. <i>Paint stripes only</i> keeps only edges that have the other side of a painted stripe next to them, which drops shadows, kerbs and car outlines; the count next to <i>Reset to defaults</i> shows how many lines a camera gives and how long the search took. View options and the pass thresholds are there too.</li>
+    <li><b>Fix</b>: under <i>Adjust</i>, nudge yaw/pitch/roll/position and fx/fy/cx/cy per camera and watch the numbers. <i>Before / After</i> in the <i>Cameras adjusted</i> bar (or <kbd>B</kbd>) switches every view, line and Align number between the calibration as loaded and your adjusted one. <i>Download calibration</i> writes the adjusted values back into your file in its own format (matrix stays a matrix, quaternion stays a quaternion…).</li>
+  </ol>
+
+  <h3>Starter kit</h3>
+  <p><a href="examples/projekt-starter-kit.zip" download>Download the starter kit</a>: a zip containing a <code>README.md</code>, <code>calibration.json</code>, one image per camera in <code>images/</code>, <code>lines.json</code>, <code>reference/all_formats.json</code> (one camera written in every supported convention) and <code>tools/make_link.py</code>. Drop the zip or the unzipped folder on this page, then swap in your own images and calibration.</p>
+  <h3>Three ways to get data in</h3>
+  <ol>
+    <li><b>Upload</b>: drop images + calibration JSON, a whole folder, a <code>.zip</code> of both, or a single bundle JSON (see below). Nothing leaves your browser.</li>
+    <li><b>From a URL</b>: <code>?config=&lt;url&gt;</code> fetches a calibration JSON (relative <code>image</code> paths are fetched relative to it), a bundle JSON or a <code>.zip</code>. Optional: <code>&amp;image=&lt;url&gt;</code> (repeatable), <code>&amp;lines=&lt;url&gt;</code>, and view settings <code>&amp;blend=average|tinted|checker|nearest|difference&amp;range=15&amp;layout=2d|3d|split&amp;up=x|y&amp;ground=0&amp;a=&lt;cam&gt;&amp;b=&lt;cam&gt;</code>. The server must send CORS headers. Example: <a href="?config=examples/starter-kit/calibration.json&amp;lines=lines.json">?config=examples/starter-kit/calibration.json&amp;lines=lines.json</a>.</li>
+    <li><b>Inside the link</b>: <code>#b=&lt;data&gt;</code> where data is <code>base64url( deflate-raw( UTF-8 bundle JSON ) )</code>. Build one with <i>Share / download</i>, or with <code>tools/make_link.py</code> from the repository.</li>
+  </ol>
+  <h3>Limits of links with embedded data</h3>
+  <ul>
+    <li>Chrome and Edge accept URLs up to 2 MB (2,097,152 characters); Firefox up to 1 MB. The part after <code>#</code> is never sent to the server, so server limits don't apply.</li>
+    <li>Chat apps and e-mail are the real bottleneck: Slack messages are capped at 40,000 characters, and many tools truncate long links. Calibration + lines alone is usually 1–3 KB.</li>
+    <li>Images dominate the size. Base64 adds 33 % and deflate can't shrink already-compressed WebP/JPEG, so link length ≈ 1.2–1.35 × the total image bytes. Measured on the demo (five 960×640 images): WebP 480 px q0.6 → 34,000 characters; 320 px greyscale q0.5 → 18,000; 160 px greyscale → 8,600; 960 px q0.8 → 117,000; JPEG is ~1.7× larger than WebP at the same settings. Real photos have more texture and come out larger, so check the size the <i>Share</i> dialog shows.</li>
+    <li>To fit: lower the max width first (bytes scale with pixel count), then quality, then use greyscale; WebP is ~25–35 % smaller than JPEG. Intrinsics and marked lines are rescaled automatically, but alignment can only be judged to about one pixel of the smaller image.</li>
+    <li>Too big anyway? Download the bundle, host it (e.g. in a GitHub repo) and share a <code>?config=</code> link instead.</li>
+  </ul>
+  <h3>Bundle JSON</h3>
+<pre>{
+  "calibration": { "cameras": [ ... as below ... ] },
+  "images": { "front.jpg": "data:image/jpeg;base64,..." , "left.jpg": "left.jpg" },  // data URLs or (relative) URLs
+  "lines":  [ { "camera": "front", "label": "L1", "a": [u, v], "b": [u, v] } ],          // optional, image pixels
+  "settings": { "blend": "tinted", "maxRange": 15, "layout": "split" }                      // optional
+}</pre>
+  <h3>Calibration JSON</h3>
+<pre>{
+  "world_up": "z",            // "z" (default), "y" or "-y"
+  "ground_height": 0,         // z of the ground plane in world units (metres)
+  "cameras": [
+    {
+      "name": "front",
+      "image": "front.jpg",   // matched against dropped file names
+      "width": 1920, "height": 1080,   // calibration resolution (images of other sizes are rescaled)
+      "intrinsics": {
+        "model": "pinhole",   // "pinhole" (OpenCV k1 k2 p1 p2 k3 k4 k5 k6) or "fisheye" (OpenCV fisheye / Kannala-Brandt k1..k4)
+        "fx": 1000, "fy": 1000, "cx": 960, "cy": 540,   // or "K": [[fx,s,cx],[0,fy,cy],[0,0,1]]
+        "distortion": [k1, k2, p1, p2, k3],
+        "max_fov_deg": 85     // optional: ignore rays further off-axis than this
+      },
+      "extrinsics": {
+        "type": "camera_to_world",   // pose of the camera in the world, or "world_to_camera"
+        "camera_frame": "opencv",    // "opencv" (x right, y down, z forward) or "ros" (x forward, y left, z up)
+        "matrix": [[...4x4...]]      // or "translation": [x,y,z] plus one of
+                                     // "rotation_matrix", "quaternion_wxyz", "quaternion_xyzw",
+                                     // "rpy_deg" [roll,pitch,yaw] (R = Rz·Ry·Rx), "rotation_vector"
+      }
+    }
+  ],
+  "frames": [                 // optional: a sequence. The extrinsics above are then camera -> vehicle
+    { "name": "t0", "pose": { "position": [0, 0, 0], "yaw_deg": 0 },                // vehicle -> world (odometry):
+      "images": { "front": "t0/front.jpg", "left": "t0/left.jpg" } },              // "matrix" 4x4, or "position" + any rotation above
+    { "name": "t1", "pose": { "position": [2.0, 0.1, 0], "yaw_deg": 2.5 },         // (or just "yaw_deg"); relative to the first frame,
+      "images": { "front": "t1/front.jpg", "left": "t1/left.jpg" } }               // matched by path
+  ]
+}</pre>
+  <p>Cameras that fire at different times can each have the vehicle pose at their own timestamp: <code>"camera_poses": { "front": { ...pose... } }</code> in a frame (others use <code>pose</code>). Lines of a sequence name their frame: <code>{ "camera": "front", "frame": "t1", "label": "L1", ... }</code> (none: the first frame).</p>
+  <p>The tool is static and runs fully in your browser; nothing is uploaded (the live site counts page views and which features are used with Google Analytics, never your images, calibration or lines). Nudges: <i>yaw</i> turns about world Z, <i>pitch</i> tilts the optical axis down (+), <i>roll</i> rotates about the optical axis; <i>x/y/z</i> shift the camera in world metres.</p>
+</dialog>
+
+
+<dialog id="share">
+  <form method="dialog"><button class="close">×</button></form>
+  <h2>Share / download</h2>
+
+  <h3>Download</h3>
+  <div class="row">
+    <button id="sh-dl-calib" class="primary">Calibration (.json)</button>
+    <button id="sh-dl-bundle">Bundle: calibration + full-res images + lines (.json)</button>
+    <button id="sh-dl-lines">Lines (.json)</button>
+    <a class="btn" href="examples/projekt-starter-kit.zip" download>Starter kit (.zip)</a>
+  </div>
+  <p class="note">The calibration keeps your own format (matrix, quaternion, roll/pitch/yaw, K…) with your adjustments written in. A bundle can be dropped back onto the page, or hosted and opened with <code>?config=</code>.</p>
+
+  <h3>Link with the data inside it</h3>
+  <p class="note">Everything is packed into the part of the link after <code>#</code>, which browsers never send to a server, so it stays private and the site's server limits don't apply. Only the browser's URL limit does, so the images are shrunk and recompressed here first.</p>
+  <div class="share-opts">
+    <label><input id="sh-images" type="checkbox" checked> images</label>
+    <label><input id="sh-lines" type="checkbox" checked> marked lines</label>
+    <label><input id="sh-settings" type="checkbox" checked> view settings</label>
+    <label>max width
+      <select id="sh-width">
+        <option value="160">160 px</option><option value="240">240 px</option><option value="320">320 px</option>
+        <option value="480" selected>480 px</option><option value="640">640 px</option><option value="960">960 px</option>
+        <option value="1280">1280 px</option><option value="0">original</option>
+      </select>
+    </label>
+    <label>format
+      <select id="sh-format"><option value="image/webp">WebP</option><option value="image/jpeg">JPEG</option></select>
+    </label>
+    <label>quality <input id="sh-quality" type="range" min="0.2" max="0.95" step="0.05" value="0.6"> <span id="sh-quality-val">0.60</span></label>
+    <label><input id="sh-gray" type="checkbox"> greyscale</label>
+  </div>
+  <div id="sh-result"></div>
+
+  <h3>Link to data hosted elsewhere</h3>
+  <p class="note">Host a calibration JSON (image paths are resolved relative to it), a bundle JSON, or a <code>.zip</code>, and point the page at it. The host must allow cross-origin requests (CORS): <code>raw.githubusercontent.com</code>, <code>gist.githubusercontent.com</code> and S3/GCS buckets with CORS enabled work.</p>
+  <div class="url-row"><input id="sh-config-url" type="url" placeholder="https://raw.githubusercontent.com/you/repo/main/rig/calibration.json"></div>
+  <label class="note"><input id="sh-config-settings" type="checkbox" checked> include current view settings</label>
+  <textarea id="sh-config-link" class="link" readonly placeholder="link appears here"></textarea>
+</dialog>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
