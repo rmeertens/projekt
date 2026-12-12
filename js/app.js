@@ -11,6 +11,7 @@ import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeB
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
 import { matchGroundPoints } from './points.js';
+import { directAlign } from './direct.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
 
@@ -2504,6 +2505,21 @@ function clearAutoLines() {
   autoMsg('');
 }
 
+// Dense ground alignment of camera ci against the other shown cameras (js/direct.js): its ground
+// in every frame against theirs. `only`: use only these cameras as the reference.
+function directFor(ci, { search = true, only = null, span } = {}) {
+  const c = state.cams[ci], slots = [], refs = [];
+  for (const { c: o, k } of usableSlots()) {
+    const raster = detection(o, k)?.raster;
+    if (!raster) continue;
+    if (o !== c) { if (!only || only.has(o)) refs.push(raster); continue; }
+    const cam = camAt(c, k), f = state.frames[k];
+    slots.push({ raster, R: cam.R, C: cam.C, F: f.implicit ? null : f.cams?.[cam.name] || f, ground: groundOf(cam, state.settings.groundZ) });
+  }
+  if (!slots.length || !refs.length) return null;
+  return directAlign({ target: { cam: c.cam, slots }, refs, free: freeParams(), search, ...(span ? { span } : {}) });
+}
+
 const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
 // one solver run; applies the result to the cameras
 function calibrateOnce() {
@@ -2548,6 +2564,7 @@ function runAutoCalibrate() {
 // Auto-align is for fine corrections (its first round pairs lines at most matchTol apart); a
 // camera that would turn or shift by more than this got there through wrong pairs (often too
 // few or only parallel lines): it is put back and held still for the remaining rounds.
+const DENSE_MIN = 0.4, DENSE_GAIN = 0.1; // ground correlation from which the dense step is trusted, and the gain it must bring
 const ALIGN_MAX_DEG = 5, ALIGN_MAX_M = 0.5;
 async function autoAlign() {
   track('auto_align');
@@ -2557,44 +2574,88 @@ async function autoAlign() {
   const t0 = performance.now();
   const tol0 = state.settings.matchTol;
   const tols = [tol0, tol0 / 2, Math.max(0.08, tol0 / 4)];
-  const held = new Set();
-  let res, r, rounds = 0;
-  try {
-    for (let i = 0; i < tols.length; i++) {
-      autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
-      r = proposeLines(tols[i]);
-      if (state.settings.alignPoints) { autoMsg(`Auto-align round ${i + 1} / ${tols.length}: matching ground points within ${Math.round(tols[i] * 100)} cm…`); await nextFrame(); r.points = proposePoints(tols[i]).groups; }
-      if (r.groups === 0 && !r.points) break;
-      if (!state.cams.some((c) => !c.locked && c.visible)) break;
-      const ri = calibrateOnce();
-      if (!ri.ok) { if (!res) res = ri; break; }
-      res = ri; rounds = i + 1;
-      // implausible jumps: back to the start, held still from now on
-      let jumped = false;
-      state.cams.forEach((c, k) => {
-        if (c.locked) return;
-        const n = c.cam.nudge, s0 = snapshot[k];
-        const rot = Math.max(...['yaw', 'pitch', 'roll'].map((q) => Math.abs(n[q] - s0[q])));
-        const sh = Math.max(...['x', 'y', 'z'].map((q) => Math.abs(n[q] - s0[q])));
-        if (rot > ALIGN_MAX_DEG || sh > ALIGN_MAX_M) { c.cam.nudge = { ...s0 }; applyNudge(c.cam); c.locked = true; held.add(k); jumped = true; }
-      });
-      if (jumped) onCameraMoved();
+  // the line rounds from the poses the cameras have now: pair, calibrate, tighten
+  const lineRounds = async (what) => {
+    const held = new Set(), start = state.cams.map((c) => ({ ...c.cam.nudge }));
+    let res, r, rounds = 0;
+    try {
+      for (let i = 0; i < tols.length; i++) {
+        autoMsg(`Auto-align${what} round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
+        r = proposeLines(tols[i]);
+        if (state.settings.alignPoints) { autoMsg(`Auto-align${what} round ${i + 1} / ${tols.length}: matching ground points within ${Math.round(tols[i] * 100)} cm…`); await nextFrame(); r.points = proposePoints(tols[i]).groups; }
+        if (r.groups === 0 && !r.points) break;
+        if (!state.cams.some((c) => !c.locked && c.visible)) break;
+        const ri = calibrateOnce();
+        if (!ri.ok) { if (!res) res = ri; break; }
+        res = ri; rounds = i + 1;
+        // implausible jumps: back to the start, held still from now on
+        let jumped = false;
+        state.cams.forEach((c, k) => {
+          if (c.locked) return;
+          const n = c.cam.nudge, s0 = snapshot[k];
+          const rot = Math.max(...['yaw', 'pitch', 'roll'].map((q) => Math.abs(n[q] - s0[q])));
+          const sh = Math.max(...['x', 'y', 'z'].map((q) => Math.abs(n[q] - s0[q])));
+          if (rot > ALIGN_MAX_DEG || sh > ALIGN_MAX_M) { c.cam.nudge = { ...start[k] }; applyNudge(c.cam); c.locked = true; held.add(k); jumped = true; }
+        });
+        if (jumped) onCameraMoved();
+      }
+    } finally {
+      for (const k of held) state.cams[k].locked = false;
     }
-  } finally {
-    for (const k of held) state.cams[k].locked = false;
+    return { res, r, rounds, held, lines: state.lines, nudges: state.cams.map((c) => ({ ...c.cam.nudge })) };
+  };
+  const restore = (nudges) => { state.cams.forEach((c, i) => { c.cam.nudge = { ...nudges[i] }; applyNudge(c.cam); }); onCameraMoved(); };
+  // The dense step first (js/direct.js): each free camera's ground against the others'. It
+  // reaches degrees where line pairing reaches tenths, but repeating paint can fool it, so the
+  // line rounds run from both starts and the one that ends with more line pairs wins.
+  const fp = freeParams();
+  let denseStart = null;
+  if (fp.yaw || fp.pitch || fp.roll) {
+    const todo = state.cams.map((c, k) => k).filter((k) => !state.cams[k].locked && state.cams[k].visible);
+    for (let sweep = 0; sweep < (todo.length > 1 ? 2 : 1); sweep++) {
+      for (const k of todo) {
+        const c = state.cams[k];
+        autoMsg(`Auto-align: comparing the ground seen by ${esc(c.cam.name)} with the other cameras…`); await nextFrame();
+        const d = directFor(k);
+        if (!d || d.after < DENSE_MIN || d.after < d.before + DENSE_GAIN) continue;
+        c.cam.nudge = { ...d.nudge }; applyNudge(c.cam);
+        denseStart = true;
+      }
+    }
+    if (denseStart) { onCameraMoved(); denseStart = state.cams.map((c) => ({ ...c.cam.nudge })); }
   }
+  const ok = (o) => !!(o.res && o.res.ok);
+  let out = null, viaDense = false;
+  if (denseStart) {
+    const a = await lineRounds(' (from the ground texture)');
+    restore(snapshot);
+    const b = await lineRounds('');
+    const better = ok(a) && (!ok(b) || a.res.pairs > b.res.pairs * 1.1 || (a.res.pairs >= b.res.pairs * 0.9 && a.res.after <= b.res.after));
+    out = better ? a : b; viaDense = better;
+    if (better) { state.lines = a.lines; restore(a.nudges); }
+    else if (!ok(b)) { out = a; viaDense = true; state.lines = a.lines; restore(denseStart); }
+  } else out = await lineRounds('');
+  const { res, r, rounds, held } = out;
   onLinesChanged(true);
-  if (!res || !res.ok) {
-    state.cams.forEach((c, i) => { c.cam.nudge = snapshot[i]; applyNudge(c.cam); });
-    onCameraMoved(); renderCamList();
+  if (!ok(out) && !viaDense) {
+    restore(snapshot); renderCamList();
     return autoMsg(res ? calibrationErr(res) : 'No lines seen by two cameras were found.', 'err');
+  }
+  if (!ok(out)) {
+    calUndo = snapshot; renderCamList(); $('btn-undo-cal').hidden = false;
+    return autoMsg(`Auto-aligned on the ground texture only (${((performance.now() - t0) / 1000).toFixed(1)} s): no usable line pairs were found.<br>${changesSince(snapshot)}`, 'ok');
+  }
+  const moved = state.cams.some((c, i) => PARAMS.some((q) => Math.abs(c.cam.nudge[q] - snapshot[i][q]) > 1e-9));
+  if (held.size && !moved) {
+    renderCamList();
+    return autoMsg(`Nothing moved: the lines found would have turned ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Mark a few lines by hand in the Lines tab and use Auto-calibrate.`, 'err');
   }
   calUndo = snapshot;
   renderCamList();
   $('btn-undo-cal').hidden = false;
   const heldNote = held.size ? `<br><b>Not moved:</b> ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')}: the lines found would have turned ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Check ${held.size === 1 ? 'its' : 'their'} lines (or mark a few by hand) and use Auto-calibrate.` : '';
   autoMsg(`Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
-    + `${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}`, 'ok');
+    + `${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}${viaDense ? '<br>Started from a coarse match of the ground texture between the cameras.' : ''}`, 'ok');
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
@@ -3778,6 +3839,7 @@ window.projekt = {
   setNudge: (i, n) => { Object.assign(state.cams[i].cam.nudge, n); applyNudge(state.cams[i].cam); onCameraMoved(); renderCamList(); },
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
+  directFor,
   // test helpers
   linesChanged: () => onLinesChanged(true),
   groundToScreen2d: (pts) => {
