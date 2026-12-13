@@ -64,9 +64,8 @@ function bilin(r, x, y) {
   return (r.val[o] * (1 - a) + r.val[o + 1] * a) * (1 - b) + (r.val[o + r.n] * (1 - a) + r.val[o + r.n + 1] * a) * b;
 }
 
-// (x, y) => is the point inside one of the polygons [[x, y], …] (even-odd)
-export function polyMask(polys) {
-  return (x, y) => {
+// is (x, y) inside one of the polygons [[x, y], …] (even-odd)
+const inPolys = (polys, x, y) => {
     for (const p of polys) {
       let inside = false;
       for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
@@ -75,7 +74,11 @@ export function polyMask(polys) {
       if (inside) return true;
     }
     return false;
-  };
+};
+// polys: [{ pts: [[x, y], …], cut }]: inside an outline and in none of the cut-outs
+export function polyMask(polys) {
+  const add = polys.filter((p) => !p.cut).map((p) => p.pts), cut = polys.filter((p) => p.cut).map((p) => p.pts);
+  return (x, y) => inPolys(add, x, y) && !inPolys(cut, x, y);
 }
 
 const ROT = ['yaw', 'pitch', 'roll'];

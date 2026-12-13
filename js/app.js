@@ -41,7 +41,7 @@ const state = {
   drawMode: false,
   autoLabel: 'L1', // the label the app put in the "Line label" field itself
   bevDraw: null,
-  road: [], // outlines of flat road on the ground ([[x, y], …] each): the Texture tab compares only there
+  road: [], // outlines of flat road on the ground ({ pts: [[x, y], …], cut } each; cut: left out): the Texture tab compares only there
   roadDraft: null, roadMode: false,
   pendingLocked: null,
   calibRootText: '',
@@ -619,12 +619,20 @@ function drawOverlay(rects, dpr) {
     // road outlines of the Texture tab
     if (state.tab === 'texture') {
       const path = (pts) => { let n = 0; ctx.beginPath(); for (const P of pts) { const q = projPt([P[0], P[1], state.settings.groundZ + 0.01], cam, r); if (q) { if (n++) ctx.lineTo(...q); else ctx.moveTo(...q); } } return n; };
-      ctx.lineWidth = 2; ctx.strokeStyle = '#3ddc97'; ctx.fillStyle = '#3ddc9722';
-      for (const poly of state.road) if (path(poly) > 2) { ctx.closePath(); ctx.fill(); ctx.stroke(); }
+      const ADD = '#3ddc97', CUT = '#ff6b6b';
+      const dots = (pts, col) => { for (const P of pts) { const q = projPt([P[0], P[1], state.settings.groundZ + 0.01], cam, r); if (q) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, Math.PI * 2); ctx.fillStyle = col; ctx.fill(); } } };
+      ctx.lineWidth = 2;
+      for (const poly of [...state.road].sort((a, b) => !!a.cut - !!b.cut)) { // cut-outs on top
+        const col = poly.cut ? CUT : ADD;
+        ctx.strokeStyle = col; ctx.fillStyle = col + (poly.cut ? '38' : '22');
+        if (path(poly.pts) > 2) { ctx.closePath(); ctx.fill(); ctx.stroke(); }
+        if (k === '2d' && !state.roadMode) dots(poly.pts, col);
+      }
       if (state.roadDraft && k === '2d') {
-        const d = state.roadDraft;
+        const d = state.roadDraft, col = d.cut ? CUT : ADD;
+        ctx.strokeStyle = col;
         ctx.setLineDash([6, 4]); if (path(d.hover ? [...d.pts, d.hover] : d.pts)) ctx.stroke(); ctx.setLineDash([]);
-        for (const P of d.pts) { const q = projPt([P[0], P[1], state.settings.groundZ + 0.01], cam, r); if (q) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, Math.PI * 2); ctx.fillStyle = '#3ddc97'; ctx.fill(); } }
+        dots(d.pts, col);
       }
     }
     for (const l of hideLines ? [] : overlayLines()) {
@@ -3031,10 +3039,14 @@ function leaveTexture() {
   if (texBlend) { state.settings.blend = texBlend; $('set-blend').value = texBlend; updateBlendUI(); refreshMaterial(); }
   texBlend = null;
 }
-function setRoadMode(on) {
+// every change of the outlines can be undone
+const roadHist = [];
+function roadSave() { roadHist.push(JSON.stringify(state.road)); if (roadHist.length > 100) roadHist.shift(); }
+function setRoadMode(on, cut = false) {
   state.roadMode = on;
-  state.roadDraft = on ? { pts: [], hover: null } : null;
-  $('btn-road').classList.toggle('on', on);
+  state.roadDraft = on ? { pts: [], hover: null, cut } : null;
+  $('btn-road').classList.toggle('on', on && !cut);
+  $('btn-road-cut').classList.toggle('on', on && cut);
   controls2d.mouseButtons.LEFT = on || state.drawMode ? null : THREE.MOUSE.PAN;
   $('pane2d').classList.toggle('outlining', on);
   if (on && state.settings.layout === '3d') setLayout('split');
@@ -3042,7 +3054,7 @@ function setRoadMode(on) {
 }
 function closeRoad() {
   const d = state.roadDraft;
-  if (d && d.pts.length >= 3) state.road.push(d.pts);
+  if (d && d.pts.length >= 3) { roadSave(); state.road.push({ pts: d.pts, cut: d.cut }); }
   setRoadMode(false);
 }
 function roadClick(e) {
@@ -3060,20 +3072,82 @@ window.addEventListener('keydown', (e) => {
   if (!state.roadMode || e.target.closest('input, textarea, select, dialog')) return;
   if (e.key === 'Enter') closeRoad(); else if (e.key === 'Escape') setRoadMode(false);
 });
-$('btn-road').addEventListener('click', () => setRoadMode(!state.roadMode));
-$('btn-road-undo').addEventListener('click', () => { state.road.pop(); renderRoadInfo(); requestRender(); });
-$('btn-road-clear').addEventListener('click', () => { state.road = []; setRoadMode(false); });
-function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; } return Math.abs(a) / 2; }
+$('btn-road').addEventListener('click', () => setRoadMode(!(state.roadMode && !state.roadDraft.cut)));
+$('btn-road-cut').addEventListener('click', () => setRoadMode(!(state.roadMode && state.roadDraft.cut), true));
+$('btn-road-undo').addEventListener('click', () => { if (roadHist.length) state.road = JSON.parse(roadHist.pop()); setRoadMode(false); });
+$('btn-road-clear').addEventListener('click', () => { roadSave(); state.road = []; setRoadMode(false); });
+// Editing the outlines in the 2D view: drag a corner, drag an edge (adds a corner there),
+// right-click a corner to remove it.
+function roadHit(e) {
+  if (state.tab !== 'texture' || state.roadMode || !state.road.length) return null;
+  const p = groundAt(e, cam2d);
+  if (!p) return null;
+  const scr = (P) => projekt.groundToScreen2d([[P[0], P[1], p[2]]])[0], x = e.clientX, y = e.clientY;
+  let best = null;
+  state.road.forEach((poly) => poly.pts.forEach((P, i) => {
+    const q = scr(P), d = Math.hypot(q[0] - x, q[1] - y);
+    if (d < 9 && (!best || d < best.d)) best = { poly, i, d };
+  }));
+  if (best) return best;
+  state.road.forEach((poly) => poly.pts.forEach((P, i) => {
+    const a = scr(P), b = scr(poly.pts[(i + 1) % poly.pts.length]), dx = b[0] - a[0], dy = b[1] - a[1];
+    const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+    const d = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
+    if (d < 6 && (!best || d < best.d)) best = { poly, i, d, edge: true, at: [p[0], p[1]] };
+  }));
+  return best;
+}
+let roadDrag = null;
+$('pane2d').addEventListener('pointerdown', (e) => {
+  const h = e.button === 0 && roadHit(e);
+  if (!h) return;
+  e.stopPropagation(); e.preventDefault();
+  roadSave();
+  if (h.edge) { h.poly.pts.splice(h.i + 1, 0, h.at); h.i++; }
+  roadDrag = h;
+  controls2d.enabled = false;
+  e.currentTarget.setPointerCapture(e.pointerId);
+  requestRender();
+}, true);
+$('pane2d').addEventListener('pointermove', (e) => {
+  if (!roadDrag) { if (state.tab === 'texture' && !state.roadMode) e.currentTarget.style.cursor = roadHit(e) ? 'move' : ''; return; }
+  const p = groundAt(e, cam2d);
+  if (p) { roadDrag.poly.pts[roadDrag.i] = [p[0], p[1]]; requestRender(); }
+});
+for (const ev of ['pointerup', 'pointercancel']) $('pane2d').addEventListener(ev, () => {
+  if (!roadDrag) return;
+  roadDrag = null; controls2d.enabled = true; renderRoadInfo();
+});
+$('pane2d').addEventListener('contextmenu', (e) => {
+  const h = roadHit(e);
+  if (!h || h.edge) return;
+  e.preventDefault(); e.stopPropagation();
+  roadSave();
+  h.poly.pts.splice(h.i, 1);
+  if (h.poly.pts.length < 3) state.road.splice(state.road.indexOf(h.poly), 1);
+  renderRoadInfo(); requestRender();
+}, true);
+// area inside the outlines minus the cut-outs (counted on a grid)
+function roadArea() {
+  const adds = state.road.filter((p) => !p.cut);
+  if (!adds.length) return 0;
+  const all = adds.flatMap((p) => p.pts), xs = all.map((q) => q[0]), ys = all.map((q) => q[1]);
+  const x0 = Math.min(...xs), y0 = Math.min(...ys), w = Math.max(...xs) - x0, h = Math.max(...ys) - y0;
+  const st = Math.max(0.05, Math.sqrt((w * h) / 40000)), m = polyMask(state.road);
+  let n = 0;
+  for (let y = y0 + st / 2; y < y0 + h; y += st) for (let x = x0 + st / 2; x < x0 + w; x += st) if (m(x, y)) n++;
+  return n * st * st;
+}
 function renderRoadInfo() {
-  const el = $('road-info'), n = state.road.length, d = state.roadDraft;
-  $('btn-road-undo').disabled = $('btn-road-clear').disabled = !n;
+  const el = $('road-info'), n = state.road.filter((p) => !p.cut).length, cuts = state.road.length - n, d = state.roadDraft;
+  $('btn-road-undo').disabled = !roadHist.length; $('btn-road-clear').disabled = !state.road.length; $('btn-road-cut').disabled = !n;
   el.className = 'cal-info' + (n || d ? '' : ' warn');
-  el.textContent = d ? (d.pts.length < 3 ? `Click corners in the 2D view (${d.pts.length} so far, 3 or more needed). Esc cancels.` : `${d.pts.length} corners: double-click, Enter or the first corner closes the outline.`)
-    : n ? `${n} outline${n === 1 ? '' : 's'}, ${state.road.reduce((a, p) => a + polyArea(p), 0).toFixed(0)} m² of road.`
+  el.textContent = d ? (d.pts.length < 3 ? `Click corners in the 2D view (${d.pts.length} so far, 3 or more needed). Esc cancels.` : `${d.pts.length} corners: double-click, Enter or the first corner closes the ${d.cut ? 'cut-out' : 'outline'}.`)
+    : n ? `${roadArea().toFixed(0)} m² of road in ${n} outline${n === 1 ? '' : 's'}${cuts ? `, ${cuts} cut-out${cuts === 1 ? '' : 's'}` : ''}. Drag a corner or an edge to reshape; right-click a corner to remove it.`
     : 'No outline yet: all ground the cameras share is compared, cars and kerbs included.';
 }
 // inside any outline (even-odd)
-const roadMask = () => (state.road.length ? polyMask(state.road) : null);
+const roadMask = () => (state.road.some((p) => !p.cut) ? polyMask(state.road) : null);
 function texMsg(html, kind = '') { const el = $('tex-msg'); el.className = 'msg ' + kind; el.innerHTML = html; }
 let texUndo = null;
 async function textureAlign() {
@@ -3082,10 +3156,10 @@ async function textureAlign() {
   if (!todo.length) return texMsg('All cameras are locked: unlock the ones to adjust in step 1.', 'err');
   if (todo.length === shown.length) return texMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
   track('texture_align');
-  const mask = roadMask(), road = state.road.map((p) => p.map((q) => [q[0], q[1]])), pos = $('tex-pos').checked, span = Math.max(1, Math.min(6, +$('tex-span').value || 3));
+  const mask = roadMask(), road = roadMask() ? JSON.parse(JSON.stringify(state.road)) : null, pos = $('tex-pos').checked, span = Math.max(1, Math.min(6, +$('tex-span').value || 3));
   const free = { yaw: true, pitch: true, roll: true, x: pos, y: pos, z: pos };
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
-  const t0 = performance.now(), prog = $('tex-progress'), btns = ['btn-texalign', 'btn-undo-tex', 'btn-road', 'btn-road-undo', 'btn-road-clear'];
+  const t0 = performance.now(), prog = $('tex-progress'), btns = ['btn-texalign', 'btn-undo-tex', 'btn-road', 'btn-road-cut', 'btn-road-undo', 'btn-road-clear'];
   const say = async (t, frac) => {
     prog.hidden = false;
     prog.innerHTML = `<div class="head"><span>Aligning on road texture</span><span class="secs">${Math.round((performance.now() - t0) / 1000)} s</span></div><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><ol><li class="now">${esc(t)}</li></ol>`;
@@ -3903,7 +3977,7 @@ async function loadDemoById(id) {
     + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
   $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
   try {
-    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
+    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; roadHist.length = 0; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     await loadFromUrl(`examples/datasets/${d.dir}/calibration.json`);
     applySettings({ blend: 'average', ...d.settings });
@@ -4080,7 +4154,7 @@ async function loadMcapSelection() {
       items.push({ name: f.name, blob: f.image.mime ? new Blob([f.image.bytes], { type: f.image.mime })
         : v ? await videoToJpeg(v, mod.videoCodec(v.format, v.frames[0])) : await rgbaToJpeg(f.image) });
     }
-    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
+    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; roadHist.length = 0; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     $('demo-note').hidden = true;
     await loadItems(items, { source: 'mcap_topics' });
@@ -4114,7 +4188,7 @@ async function loadFromLocation() {
       $('busy').textContent = 'Unpacking embedded data…'; $('busy').hidden = false;
       track('load_data', { source: 'link' });
       const obj = await decodeBundle(embedded);
-      state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null;
+      state.images.clear(); state.assign = {}; state.lines = []; state.road = []; roadHist.length = 0; state.roadDraft = null;
       const errors = await loadObject(obj);
       status(errors.length ? '⚠ ' + errors.join(' · ') : 'Loaded data embedded in the link', errors.length ? 'err' : 'ok');
     } else if (params.get('config')) {
