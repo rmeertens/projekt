@@ -202,7 +202,9 @@ body.tab-settings #annot { border-left: 1px solid var(--line); }
   pointer-events: none;
 }
 
-#results { border-left: 1px solid var(--line); background: var(--panel); flex-direction: column; }
+#results { border-left: 1px solid var(--line); background: var(--panel); flex-direction: column; overflow-y: auto; min-height: 0; }
+/* the whole panel scrolls: the steps above the table can be taller than the screen */
+#results > * { flex-shrink: 0; }
 #groups { flex-direction: column; border-left: 1px solid var(--line); border-top: 1px solid var(--line); background: var(--panel); }
 .panel-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 0; }
 .panel-head h2 { margin: 0; }
@@ -230,7 +232,7 @@ body.tab-settings #annot { border-left: 1px solid var(--line); }
 #settings-panel .row { align-items: center; }
 .results-head { display: flex; align-items: center; justify-content: space-between; padding: 8px 10px 0; }
 .results-head h2 { margin: 0; }
-#results-body { overflow-y: auto; padding: 0 10px 10px; flex: 1; }
+#results-body { padding: 0 10px 10px; flex: 1 0 auto; }
 table { border-collapse: collapse; width: 100%; font-size: 12px; }
 th { text-align: left; color: var(--muted); font-weight: 500; padding: 4px 6px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: var(--panel); }
 td { padding: 4px 6px; border-bottom: 1px solid #222836; font-variant-numeric: tabular-nums; }
