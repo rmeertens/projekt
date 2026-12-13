@@ -19,7 +19,7 @@ function toLum(bitmap) {
 self.onmessage = (e) => {
   const m = e.data;
   try {
-    if (m.forget) { for (const k of m.forget) { lum.delete(k); } rasters.clear(); }
+    if (m.forget?.length) { for (const k of m.forget) lum.delete(k); rasters.clear(); }
     for (const [k, bmp] of m.images || []) lum.set(k, toLum(bmp));
     if (m.id == null) return;
     Object.assign(groundOpts, m.ground);
