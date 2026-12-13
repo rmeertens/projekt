@@ -64,6 +64,20 @@ function bilin(r, x, y) {
   return (r.val[o] * (1 - a) + r.val[o + 1] * a) * (1 - b) + (r.val[o + r.n] * (1 - a) + r.val[o + r.n + 1] * a) * b;
 }
 
+// (x, y) => is the point inside one of the polygons [[x, y], …] (even-odd)
+export function polyMask(polys) {
+  return (x, y) => {
+    for (const p of polys) {
+      let inside = false;
+      for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+        if ((p[i][1] > y) !== (p[j][1] > y) && x < ((p[j][0] - p[i][0]) * (y - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) inside = !inside;
+      }
+      if (inside) return true;
+    }
+    return false;
+  };
+}
+
 const ROT = ['yaw', 'pitch', 'roll'];
 
 /**

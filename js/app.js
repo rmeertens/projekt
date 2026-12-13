@@ -11,7 +11,7 @@ import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeB
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
 import { matchGroundPoints } from './points.js';
-import { directAlign } from './direct.js';
+import { directAlign, polyMask } from './direct.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
 
@@ -2605,6 +2605,64 @@ function directFor(ci, { search = true, only = null, span, mask = null, free = n
   return directAlign({ target: { cam: c.cam, slots }, refs, free: free || freeParams(), search, mask, ...(span ? { span } : {}) });
 }
 
+// The same in a background worker (js/direct-worker.js), so the page stays responsive: the worker
+// gets each image once, makes the ground rasters itself and keeps them. Falls back to directFor.
+const dense = { worker: null, seq: 0, wait: new Map(), sent: new Map(), broken: false };
+function denseWorker() {
+  if (dense.worker) return dense.worker;
+  const w = new Worker(new URL('./direct-worker.js', import.meta.url), { type: 'module' });
+  const fail = (err) => { for (const p of dense.wait.values()) p.reject(err); dense.wait.clear(); dense.sent.clear(); dense.worker = null; dense.broken = true; w.terminate(); };
+  w.onmessage = (e) => {
+    const p = dense.wait.get(e.data.id);
+    if (!p) return;
+    dense.wait.delete(e.data.id);
+    if (e.data.error) fail(new Error(e.data.error)), p.reject(new Error(e.data.error)); else p.resolve(e.data.r);
+  };
+  w.onerror = (e) => fail(new Error(e.message || 'worker failed'));
+  return (dense.worker = w);
+}
+const plainPose = (p) => (p ? { R: [...p.R], t: [...p.t] } : null);
+function plainCam(cam) {
+  const out = {};
+  for (const [k, v] of Object.entries(cam)) if (typeof v !== 'function' && k !== 'framePose') out[k] = v;
+  const f = cam.framePose;
+  if (f) out.framePose = { ...plainPose(f), cams: f.cams ? Object.fromEntries(Object.entries(f.cams).map(([n, p]) => [n, plainPose(p)])) : undefined };
+  return out;
+}
+async function directForAsync(ci, opts = {}) {
+  const { search = true, only = null, span, road = null, free = null } = opts;
+  const local = () => directFor(ci, { search, only, span, free, mask: road?.length ? polyMask(road) : null });
+  if (dense.broken || typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined') return local();
+  try {
+    const c = state.cams[ci], det = state.settings.det, range = Math.min(state.settings.maxRange, det.range);
+    const slots = [], images = [], forget = [];
+    for (const { c: o, k } of usableSlots()) {
+      if (o !== c && only && !only.has(o)) continue;
+      const image = o.frameKeys?.[k] ?? o.imageKey, src = state.images.get(image)?.source;
+      if (!src) continue;
+      if (dense.sent.get(image) !== src) {
+        if (dense.sent.has(image)) forget.push(image);
+        images.push([image, await createImageBitmap(src)]);
+        dense.sent.set(image, src);
+      }
+      const cam = camAt(o, k), f = state.frames[k];
+      const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, groundOpts.mode, groundOpts.path?.length, det.cell, det.minPx].join('|');
+      slots.push({ slot: `${cam.name}@${k}`, key, image, cam: plainCam(cam), target: o === c, F: o === c && !f.implicit ? plainPose(f.cams?.[cam.name] || f) : null });
+    }
+    const id = ++dense.seq, w = denseWorker();
+    const done = new Promise((resolve, reject) => dense.wait.set(id, { resolve, reject }));
+    w.postMessage({ id, forget, images, slots, ground: { mode: groundOpts.mode, path: groundOpts.path, h: groundOpts.h },
+      raster: { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx },
+      base: { baseR: [...c.cam.baseR], baseC: [...c.cam.baseC], nudge: { ...c.cam.nudge } },
+      opts: { free: free || freeParams(), search, ...(span ? { span } : {}) }, road }, images.map((i) => i[1]));
+    return await done;
+  } catch (err) {
+    console.warn('Background alignment failed, running on the page instead:', err);
+    dense.broken = true;
+    return local();
+  }
+}
+
 // Step list shown while Auto-align runs: what is done, what runs now, what is still to come.
 const progress = {
   steps: [], t0: 0,
@@ -2733,7 +2791,7 @@ async function autoAlignRun() {
         const c = state.cams[k];
         const nSweep = todo.length > 1 ? 2 : 1, at = sweep * todo.length + todo.indexOf(k);
         await progress.at(0, `${c.cam.name} (${at + 1} of ${nSweep * todo.length})`, at / (nSweep * todo.length));
-        const d = directFor(k);
+        const d = await directForAsync(k);
         if (!d || d.after < DENSE_MIN || d.after < d.before + DENSE_GAIN) continue;
         c.cam.nudge = { ...d.nudge }; applyNudge(c.cam);
         denseStart = true;
@@ -3015,20 +3073,7 @@ function renderRoadInfo() {
     : 'No outline yet: all ground the cameras share is compared, cars and kerbs included.';
 }
 // inside any outline (even-odd)
-function roadMask() {
-  if (!state.road.length) return null;
-  const polys = state.road;
-  return (x, y) => {
-    for (const p of polys) {
-      let inside = false;
-      for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
-        if ((p[i][1] > y) !== (p[j][1] > y) && x < ((p[j][0] - p[i][0]) * (y - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) inside = !inside;
-      }
-      if (inside) return true;
-    }
-    return false;
-  };
-}
+const roadMask = () => (state.road.length ? polyMask(state.road) : null);
 function texMsg(html, kind = '') { const el = $('tex-msg'); el.className = 'msg ' + kind; el.innerHTML = html; }
 let texUndo = null;
 async function textureAlign() {
@@ -3037,28 +3082,29 @@ async function textureAlign() {
   if (!todo.length) return texMsg('All cameras are locked: unlock the ones to adjust in step 1.', 'err');
   if (todo.length === shown.length) return texMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
   track('texture_align');
-  const mask = roadMask(), pos = $('tex-pos').checked, span = Math.max(1, Math.min(6, +$('tex-span').value || 3));
+  const mask = roadMask(), road = state.road.map((p) => p.map((q) => [q[0], q[1]])), pos = $('tex-pos').checked, span = Math.max(1, Math.min(6, +$('tex-span').value || 3));
   const free = { yaw: true, pitch: true, roll: true, x: pos, y: pos, z: pos };
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
   const t0 = performance.now(), prog = $('tex-progress'), btns = ['btn-texalign', 'btn-undo-tex', 'btn-road', 'btn-road-undo', 'btn-road-clear'];
   const say = async (t, frac) => {
     prog.hidden = false;
-    prog.innerHTML = `<div class="head"><span>Aligning on road texture</span><span>${Math.round((performance.now() - t0) / 1000)} s</span></div><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><ol><li class="now">${esc(t)}</li></ol>`;
+    prog.innerHTML = `<div class="head"><span>Aligning on road texture</span><span class="secs">${Math.round((performance.now() - t0) / 1000)} s</span></div><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><ol><li class="now">${esc(t)}</li></ol>`;
     await nextFrame();
   };
   for (const b of btns) $(b).disabled = true;
   setRoadMode(false);
+  const tick = setInterval(() => { const el = prog.querySelector('.secs'); if (el) el.textContent = `${Math.round((performance.now() - t0) / 1000)} s`; }, 500);
   const before = new Map(), after = new Map();
   try {
     await say('reading the ground of every camera', 0);
-    for (const k of shown) before.set(k, directFor(k, { search: false, mask, free }));
+    for (const k of shown) before.set(k, await directForAsync(k, { search: false, road, free }));
     const SWEEPS = 3;
     for (let sweep = 0; sweep < SWEEPS; sweep++) {
       let moved = 0;
       for (const k of todo) {
         const c = state.cams[k], at = sweep * todo.length + todo.indexOf(k);
         await say(`round ${sweep + 1} of ${SWEEPS}: ${c.cam.name}`, at / (SWEEPS * todo.length));
-        const d = directFor(k, { mask, free, span: sweep ? Math.min(span, 1) : span });
+        const d = await directForAsync(k, { road, free, span: sweep ? Math.min(span, 1) : span });
         if (!d || !(d.after > d.before + 0.002)) continue;
         moved = Math.max(moved, ...PARAMS.map((p) => Math.abs(d.nudge[p] - c.cam.nudge[p]) * (p.length > 1 ? 1 : 10)));
         c.cam.nudge = { ...d.nudge }; applyNudge(c.cam);
@@ -3067,8 +3113,9 @@ async function textureAlign() {
     }
     onCameraMoved(); renderCamList();
     await say('measuring the result', 1);
-    for (const k of shown) after.set(k, directFor(k, { search: false, mask, free }));
+    for (const k of shown) after.set(k, await directForAsync(k, { search: false, road, free }));
   } finally {
+    clearInterval(tick);
     prog.hidden = true;
     for (const b of btns) $(b).disabled = false;
     renderRoadInfo();
