@@ -6,7 +6,7 @@ The four cameras of the **KITTI-360** car: the rectified stereo pair looking ahe
 - Fisheyes: 1400×1400 scaled to 1000×1000. KITTI-360 calibrates them with the MEI (unified omnidirectional) model; here r(θ) is refitted as Kannala-Brandt (`fisheye`), max error 0.04 px up to 92° off axis; the tangential terms (~0.5 px) are dropped. The car's roof and bonnet are in view and land on the ground under the car.
 - Rig frame: the GPS/IMU unit with y and z flipped (x forward, y left, z up).
 - Frames: the GPS/IMU poses of `data_poses`.
-- `ground_height`: median of a RANSAC plane fitted to the Velodyne scans.
+- `ground_height` is 0: the rig's origin is moved straight down onto the road (the dataset's vehicle origin sits above it), using the median of a RANSAC plane fitted to the lidar sweeps (`ground_to_zero` in `tools/datasets/common.py`).
 
 Built with `python3 tools/datasets/kitti360.py 0003 705,710,715,720 examples/datasets/kitti360-lanes 1000`.
 

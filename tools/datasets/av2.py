@@ -55,5 +55,5 @@ def dl(job):
     im = Image.open(io.BytesIO(get(job[0]))); save_jpeg(im, job[1], round(im.width * SCALE))
 with ThreadPoolExecutor(8) as ex: list(ex.map(dl, jobs))
 g = float(np.median(grounds))
-json.dump({"world_up": "z", "ground_height": round(g, 3), "cameras": cams, "frames": frames}, open(os.path.join(OUT, 'calibration.json'), 'w'), indent=1)
+json.dump({"world_up": "z", "ground_height": ground_to_zero(cams, frames, round(g, 3)), "cameras": cams, "frames": frames}, open(os.path.join(OUT, 'calibration.json'), 'w'), indent=1)
 print('ground', g)

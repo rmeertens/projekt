@@ -63,6 +63,6 @@ for k, tok in enumerate(tokens):
     abc, n, N = fit_ground(P); grounds.append(abc)
     print(fname, 'ground plane z = %.3f x + %.3f y + %.3f  (%d / %d pts)' % (*abc, n, N), 'vehicle at', np.round(tl, 2))
 g = float(np.median([a[2] for a in grounds]))
-calib = {"world_up": "z", "ground_height": round(g, 3), "cameras": cams, "frames": frames}
+calib = {"world_up": "z", "ground_height": ground_to_zero(cams, frames, round(g, 3), move_poses=False), "cameras": cams, "frames": frames}
 json.dump(calib, open(os.path.join(OUT, 'calibration.json'), 'w'), indent=1)
 print('ground_height', g)

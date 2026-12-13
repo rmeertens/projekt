@@ -47,3 +47,18 @@ def save_jpeg(src, dst, width, quality=85):
     os.makedirs(os.path.dirname(dst), exist_ok=True)
     im.save(dst, quality=quality, optimize=True, progressive=True)
     return im.size
+
+def ground_to_zero(cams, frames, g, move_poses=True):
+    """Move the rig's origin straight down onto the ground (g = ground height in the rig frame),
+    so the calibration can say ground_height 0: cameras go up by -g, and every frame pose moves
+    to the new origin. move_poses=False for odometry without height (nuScenes, where g is mm)."""
+    for c in cams:
+        c["extrinsics"]["translation"][2] = round(c["extrinsics"]["translation"][2] - g, 6)
+    def shift(p):
+        w, x, y, z = p["quaternion_wxyz"]
+        up = np.array([2*(x*z+w*y), 2*(y*z-w*x), 1-2*(x*x+y*y)])
+        p["position"] = [round(float(v), 4) for v in np.array(p["position"]) + g * up]
+    for f in frames if move_poses else []:
+        if "pose" in f: shift(f["pose"])
+        for p in f.get("camera_poses", {}).values(): shift(p)
+    return 0

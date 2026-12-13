@@ -5,7 +5,7 @@ Six cameras, ten frames (0.6 s apart, ~7 m each) from **PandaSet**, sequence 011
 - Images downscaled from 1920×1080 to 960×540 (the calibration keeps the 1920×1080 intrinsics; the app rescales).
 - PandaSet gives every image its own camera pose in the world and no fixed mounts. The vehicle is the lidar pose (turned so x points forward); each camera's mount is its pose relative to the vehicle at its own timestamp, averaged over the sequence (it varies by under 0.1° and 3 cm).
 - Frames: the vehicle pose at the lidar sweep; `camera_poses` holds the vehicle pose at each camera's own timestamp.
-- `ground_height`: median of a RANSAC plane fitted to the lidar sweeps (vehicle frame).
+- `ground_height` is 0: the rig's origin is moved straight down onto the road (the dataset's vehicle origin sits above it), using the median of a RANSAC plane fitted to the lidar sweeps (`ground_to_zero` in `tools/datasets/common.py`).
 
 Built with `python3 tools/datasets/pandaset.py 011 30,36,42,48 examples/datasets/pandaset-sf 960`.
 

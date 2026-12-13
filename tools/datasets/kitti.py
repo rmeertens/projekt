@@ -59,5 +59,5 @@ for k, i in enumerate(IDX):
     abc, n, N = fit_ground(P, zwin=(-2.5, 0.5)); grounds.append(abc[2])
     print(fname, i, 'ground z = %.3f x + %.3f y + %.3f (%d/%d)' % (*abc, n, N), 'pos', np.round(t - imu_pose(IDX[0])[1], 2))
 g = float(np.median(grounds))
-json.dump({"world_up": "z", "ground_height": round(g, 3), "cameras": cams, "frames": frames}, open(os.path.join(OUT, 'calibration.json'), 'w'), indent=1)
+json.dump({"world_up": "z", "ground_height": ground_to_zero(cams, frames, round(g, 3)), "cameras": cams, "frames": frames}, open(os.path.join(OUT, 'calibration.json'), 'w'), indent=1)
 print('ground', g, [c['extrinsics']['translation'] for c in cams])
