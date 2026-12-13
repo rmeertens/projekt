@@ -72,11 +72,12 @@ const ROT = ['yaw', 'pitch', 'roll'];
  *         pose F (or null) and the frame's ground ({ z(x, y), mode, plane }, see groundFor)
  * refs:   [raster]: ground rasters of the other cameras (all frames), in the same world
  * free:   { yaw, pitch, roll, x, y, z }: which nudges may change
+ * mask:   (x, y) => bool, or null: only the ground where it is true is compared (the road, not cars)
  * span:   how far (deg) the rotation may be searched from the start
  * returns null without enough overlap, else { nudge, before, after, samples, score(nudge) }
  * (before / after: correlation −1…1 of the camera's ground with the others', fine scale)
  */
-export function directAlign({ target, refs, free = { yaw: true, pitch: true, roll: true }, span = 3, cellM = 0.1, maxSamples = 4000, minSamples = 150, search = true }) {
+export function directAlign({ target, refs, free = { yaw: true, pitch: true, roll: true }, span = 3, cellM = 0.1, maxSamples = 4000, minSamples = 150, search = true, mask = null }) {
   const cam = target.cam;
   const levels = [3, 1].map((rad) => {
     // reference map: mean of the other cameras' band-passed ground
@@ -95,10 +96,10 @@ export function directAlign({ target, refs, free = { yaw: true, pitch: true, rol
       }
     }
     const val = new Float32Array(n * n).fill(NaN);
-    for (let i = 0; i < val.length; i++) if (cnt[i]) val[i] = sum[i] / cnt[i];
+    for (let i = 0; i < val.length; i++) if (cnt[i] && (!mask || mask(x0 + (i % n + 0.5) * cell, y0 + (Math.floor(i / n) + 0.5) * cell))) val[i] = sum[i] / cnt[i];
     const ref = { x0, y0, n, cell, val };
     // where a reference is at most `reach` away (the camera's cells there can come into overlap)
-    const reach = Math.ceil(1.5 / cell), near = boxBlur(val, n, reach).w;
+    const reach = Math.ceil((mask ? 0.5 : 1.5) / cell), near = boxBlur(val, n, reach).w;
     // the camera's own cells as rays with their band-passed brightness
     const cand = [];
     target.slots.forEach((s, si) => {

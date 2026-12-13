@@ -34,7 +34,8 @@
     <button data-tab="preview" title="See the camera images on the ground and slide them over each other (key 2)">Preview</button>
     <button data-tab="lines" title="Mark lines in the camera images and pair them across cameras (key 3)">Lines</button>
     <button data-tab="align" title="Alignment of the paired lines, auto-calibration (key 4)">Align</button>
-    <button data-tab="settings" title="View, pass thresholds and line detection settings (key 5)">Settings</button>
+    <button data-tab="texture" title="Align the cameras on the road texture inside an area you outline (key 5)">Texture</button>
+    <button data-tab="settings" title="View, pass thresholds and line detection settings (key 6)">Settings</button>
   </nav>
   <div class="actions">
     <span id="status"></span>
@@ -238,6 +239,51 @@
       </div>
       <p class="panel-hint">One row per label, one column per camera; a dot is that line in that camera. Click a dot to open it. With a line selected, click <b>＋</b> in another row to move it there, or drag a dot onto another row: lines in the same row are compared.</p>
       <div id="groups-body"></div>
+    </div>
+    <div id="texture">
+      <div class="results-head"><h2>Align on road texture</h2></div>
+      <div class="auto-tools">
+        <div class="cal-step">
+          <div class="cal-num">1</div>
+          <div class="cal-body">
+            <b>Lock the cameras you trust.</b> Locked cameras (🔒) stay put; the others are moved to match them.
+            <div id="tex-cams" class="cal-cams"></div>
+          </div>
+        </div>
+        <div class="cal-step">
+          <div class="cal-num">2</div>
+          <div class="cal-body">
+            <b>Outline the road.</b> Press <i>Outline road</i>, then click around a piece of flat road in the 2D view where cameras overlap; double-click (or Enter) closes the outline. Leave out cars, kerbs and walls: they are not on the ground and would be aligned wrongly. Several outlines are fine.
+            <div class="row">
+              <button id="btn-road" title="Click corners in the 2D view; double-click or Enter closes the outline, Esc cancels">✎ Outline road</button>
+              <button id="btn-road-undo" title="Remove the last outline">↶ Last outline</button>
+              <button id="btn-road-clear" title="Remove all outlines">Clear</button>
+            </div>
+            <div id="road-info" class="cal-info"></div>
+          </div>
+        </div>
+        <div class="cal-step">
+          <div class="cal-num">3</div>
+          <div class="cal-body">
+            <b>Align.</b> Each unlocked camera is turned, one after the other and a few times round, until the road texture it sees inside the outline differs least from what the other cameras see there.
+            <div class="cal-card">
+              <button id="btn-texalign" class="primary" title="Turn the unlocked cameras until the road texture inside the outline matches between cameras">Align on texture</button>
+              <div>Takes a few seconds per camera.<div class="tex-opts"><label class="cal-tol" title="Also shift the unlocked cameras by up to 0.3 m. Texture on flat ground rarely pins down a camera's position, so leave this off unless the positions are known to be wrong"><input id="tex-pos" type="checkbox"> also move positions (x, y, z)</label>
+                <label class="cal-tol" title="How far a camera may be turned from where it is now">search up to <input id="tex-span" class="match-tol" type="number" min="1" max="6" step="1" value="3">°</label></div></div>
+            </div>
+            <div id="tex-progress" class="auto-progress" hidden></div>
+            <div class="row"><button id="btn-undo-tex" hidden title="Put the cameras back where they were before Align on texture">↶ Undo</button></div>
+            <div id="tex-msg" class="msg"></div>
+          </div>
+        </div>
+        <div class="cal-step">
+          <div class="cal-num">4</div>
+          <div class="cal-body">
+            <b>Check.</b> The 2D view shows the difference between the cameras: grey where they agree, a camera's colour where only it sees paint. Less colour inside the outline is better. The table gives the match per camera (100% = identical texture).
+            <div id="tex-table"></div>
+          </div>
+        </div>
+      </div>
     </div>
     <div id="results">
         <div class="results-head">

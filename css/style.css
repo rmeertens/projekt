@@ -101,6 +101,14 @@ textarea#calib {
 #annot { grid-area: annot; }
 #groups { grid-area: groups; }
 #results { grid-area: results; }
+#texture { grid-area: results; border-left: 1px solid var(--line); background: var(--panel); flex-direction: column; overflow-y: auto; }
+#tex-table table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 12px; }
+#tex-table :is(td, th) { text-align: left; padding: 2px 6px 2px 0; }
+#tex-table i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; margin-right: 5px; }
+#pane2d.outlining { cursor: crosshair; }
+body.tab-texture :is(#btn-draw, .layout-switch label.snap) { display: none !important; }
+.tex-opts .cal-tol input[type=checkbox] { width: auto; }
+.tex-opts { display: flex; flex-wrap: wrap; gap: 4px 14px; margin-top: 4px; }
 #settings-panel { grid-area: settings; }
 body.tab-preview #work { grid-template: "pbar" auto "view" 1fr / 1fr; }
 body.tab-preview :is(#preview-bar, #viewport) { display: flex; }
@@ -108,6 +116,8 @@ body.tab-lines #work { grid-template: "annot view" 1fr "annot groups" 1fr / minm
 body.tab-lines :is(#annot, #viewport, #groups) { display: flex; }
 body.tab-align #work { grid-template: "view results" 1fr / minmax(0, 1fr) minmax(380px, 520px); }
 body.tab-align :is(#viewport, #results) { display: flex; }
+body.tab-texture #work { grid-template: "view results" 1fr / minmax(0, 1fr) minmax(380px, 520px); }
+body.tab-texture :is(#viewport, #texture) { display: flex; }
 body.tab-settings #work { grid-template: "settings annot" 1fr / minmax(340px, 480px) minmax(0, 1fr); }
 body.tab-settings :is(#settings-panel, #annot) { display: flex; }
 body.tab-settings :is(.annot-tools, #line-pop, #multi-bar, #img-hint, .view-tools label.snap) { display: none !important; }
@@ -252,9 +262,13 @@ dialog#help .close { position: absolute; right: 12px; top: 10px; font-size: 16px
   body.tab-preview #work { grid-template: "pbar" auto "view" 75vh / 1fr; }
   body.tab-lines #work { grid-template: "annot" 80vh "view" 50vh "groups" auto / 1fr; }
   body.tab-align #work { grid-template: "view" 55vh "results" auto / 1fr; }
+  body.tab-texture #work { grid-template: "view" 55vh "results" auto / 1fr; }
+  #texture { border-left: 0; border-top: 1px solid var(--line); overflow-y: visible; }
   body.tab-settings #work { grid-template: "settings" auto "annot" 80vh / 1fr; }
   body.tab-lines #viewport { border-left: 0; }
   #sidebar { max-height: 45vh; }
+  .main-tabs { flex-wrap: wrap; }
+  .main-tabs button { padding-left: 10px; padding-right: 10px; }
   #bottom { flex-direction: column; }
   #results { max-width: none; border-left: 0; border-top: 1px solid var(--line); }
 }

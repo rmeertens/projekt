@@ -41,6 +41,8 @@ const state = {
   drawMode: false,
   autoLabel: 'L1', // the label the app put in the "Line label" field itself
   bevDraw: null,
+  road: [], // outlines of flat road on the ground ([[x, y], …] each): the Texture tab compares only there
+  roadDraft: null, roadMode: false,
   pendingLocked: null,
   calibRootText: '',
   settings: {
@@ -72,7 +74,7 @@ const DET_FIELDS = [
   { key: 'refine', label: 'Refine in the original image', def: true, help: 'Move detected lines onto the exact edge in the camera image (sub-pixel). Off: keep the raster position.' },
   { key: 'angTol', label: 'Match angle ≤ (°)', def: 4, step: 0.5, min: 0.5, max: 30, smin: 0.5, smax: 15, group: 'match', help: 'Largest angle between two cameras\' copies of a line to pair them (auto-propose).' },
 ];
-const tabLayout = { preview: 'split', lines: '2d', align: 'split' }; // 2D/3D layout per tab
+const tabLayout = { preview: 'split', lines: '2d', align: 'split', texture: '2d' }; // 2D/3D layout per tab
 const detDefaults = () => Object.fromEntries(DET_FIELDS.map((f) => [f.key, f.def]));
 state.settings.det = detDefaults();
 try { Object.assign(state.settings.det, JSON.parse(localStorage.getItem('projekt.det') || '{}')); } catch {}
@@ -613,7 +615,18 @@ function drawOverlay(rects, dpr) {
     // projected ground lines
     const labelPos = {};
     const pv = state.tab === 'preview';
-    const hideLines = pv && !state.settings.previewLines; // Preview's "Lines" toggle
+    const hideLines = (pv && !state.settings.previewLines) || state.tab === 'texture'; // Preview's "Lines" toggle
+    // road outlines of the Texture tab
+    if (state.tab === 'texture') {
+      const path = (pts) => { let n = 0; ctx.beginPath(); for (const P of pts) { const q = projPt([P[0], P[1], state.settings.groundZ + 0.01], cam, r); if (q) { if (n++) ctx.lineTo(...q); else ctx.moveTo(...q); } } return n; };
+      ctx.lineWidth = 2; ctx.strokeStyle = '#3ddc97'; ctx.fillStyle = '#3ddc9722';
+      for (const poly of state.road) if (path(poly) > 2) { ctx.closePath(); ctx.fill(); ctx.stroke(); }
+      if (state.roadDraft && k === '2d') {
+        const d = state.roadDraft;
+        ctx.setLineDash([6, 4]); if (path(d.hover ? [...d.pts, d.hover] : d.pts)) ctx.stroke(); ctx.setLineDash([]);
+        for (const P of d.pts) { const q = projPt([P[0], P[1], state.settings.groundZ + 0.01], cam, r); if (q) { ctx.beginPath(); ctx.arc(q[0], q[1], 4, 0, Math.PI * 2); ctx.fillStyle = '#3ddc97'; ctx.fill(); } }
+      }
+    }
     for (const l of hideLines ? [] : overlayLines()) {
       const c = camByName(l.camera);
       if (!c) continue;
@@ -1286,10 +1299,8 @@ function renderCamList() {
 
 function toggleLock(c) { c.locked = !c.locked; state.pendingLocked = null; renderCamList(); renderTabs(); }
 
-// Align tab, step 1: lock / unlock cameras right there, and say what will happen
-function renderCalInfo() {
-  const el = $('cal-cams');
-  if (!el) return;
+// lock / unlock buttons for every camera, and a note on what will move
+function renderLockButtons(el) {
   el.innerHTML = '';
   for (const c of state.cams) {
     const b = document.createElement('button');
@@ -1307,6 +1318,14 @@ function renderCalInfo() {
   else if (!free.length) { note.className += ' warn'; note.textContent = 'All cameras are locked: nothing would move.'; }
   else note.textContent = `→ adjusts ${free.map((c) => c.cam.name).join(', ')}`;
   el.appendChild(note);
+}
+// Align tab, step 1: lock / unlock cameras right there, and say what will happen
+function renderCalInfo() {
+  renderLockButtons($('tex-cams'));
+  const el = $('cal-cams');
+  if (!el) return;
+  renderLockButtons(el);
+
   // how many paired lines Auto-calibrate has to work with
   const info = $('cal-info-lines');
   const paired = lastResults.filter((r) => r.pairs.length);
@@ -1552,10 +1571,10 @@ function sampleGroundInto(cam, A, B, n) {
 // where it would run beyond what the camera sees.
 const edgeM = (cam) => Math.max(cam.width, cam.height);
 function okEnd(cam, p) {
-  if (!p || !inImage(cam, p, edgeM(cam))) return false;
+  if (!p || !inImage(cam, p, edgeM(cam)) || !pixelToGround(cam, p[0], p[1], state.settings.groundZ)) return false; // (sky has no ground)
   if (inImage(cam, p, 1)) return true;
   const r = unprojectCam(cam, p[0], p[1]), q = r && projectCam(cam, r);
-  return !!q && Math.hypot(q[0] - p[0], q[1] - p[1]) < 1 && !!pixelToGround(cam, p[0], p[1], state.settings.groundZ);
+  return !!q && Math.hypot(q[0] - p[0], q[1] - p[1]) < 1;
 }
 // Pixel ends of the ground segment `seg` stretched along its own direction to span A..B (`want`
 // says per side whether to stretch), each as far out as okEnd allows and the pixel maps back to
@@ -2573,7 +2592,7 @@ function clearAutoLines() {
 
 // Dense ground alignment of camera ci against the other shown cameras (js/direct.js): its ground
 // in every frame against theirs. `only`: use only these cameras as the reference.
-function directFor(ci, { search = true, only = null, span } = {}) {
+function directFor(ci, { search = true, only = null, span, mask = null, free = null } = {}) {
   const c = state.cams[ci], slots = [], refs = [];
   for (const { c: o, k } of usableSlots()) {
     const raster = detection(o, k)?.raster;
@@ -2583,7 +2602,7 @@ function directFor(ci, { search = true, only = null, span } = {}) {
     slots.push({ raster, R: cam.R, C: cam.C, F: f.implicit ? null : f.cams?.[cam.name] || f, ground: groundOf(cam, state.settings.groundZ) });
   }
   if (!slots.length || !refs.length) return null;
-  return directAlign({ target: { cam: c.cam, slots }, refs, free: freeParams(), search, ...(span ? { span } : {}) });
+  return directAlign({ target: { cam: c.cam, slots }, refs, free: free || freeParams(), search, mask, ...(span ? { span } : {}) });
 }
 
 // Step list shown while Auto-align runs: what is done, what runs now, what is still to come.
@@ -2798,6 +2817,7 @@ function groundAt(e, cam) {
   return rayGround(raycaster.ray);
 }
 $('pane2d').addEventListener('pointerdown', (e) => {
+  if (state.roadMode && e.button === 0) return roadClick(e);
   if (!state.drawMode || e.button !== 0) return;
   const p = groundAt(e, cam2d);
   if (!p) return;
@@ -2805,6 +2825,7 @@ $('pane2d').addEventListener('pointerdown', (e) => {
   state.bevDraw = { a: p, b: p };
 });
 $('pane2d').addEventListener('pointermove', (e) => {
+  if (state.roadDraft) { const p = groundAt(e, cam2d); if (p) { state.roadDraft.hover = [p[0], p[1]]; requestRender(); } }
   if (!state.bevDraw) return;
   const p = groundAt(e, cam2d);
   if (p) { state.bevDraw.b = p; requestRender(); }
@@ -2844,7 +2865,7 @@ function lineNearScreen(k, cx, cy) {
 for (const k of ['2d', '3d']) {
   const pane = $('pane' + k);
   let down = null;
-  pane.addEventListener('pointerdown', (e) => { down = e.button === 0 && !state.drawMode ? [e.clientX, e.clientY] : null; }, true);
+  pane.addEventListener('pointerdown', (e) => { down = e.button === 0 && !state.drawMode && !state.roadMode ? [e.clientX, e.clientY] : null; }, true);
   pane.addEventListener('pointerup', (e) => {
     const d = down; down = null;
     if (!d || Math.hypot(e.clientX - d[0], e.clientY - d[1]) > 4) return;
@@ -2938,6 +2959,139 @@ function linesFromGround(A, B) {
   status(`${label}: ${made.map((m) => m.camera).join(', ')}${noPaint.length ? ` · no edge found in ${noPaint.join(', ')}` : ''}`, 'ok');
   onLinesChanged(true);
 }
+
+// ---------------------------------------------------------------- Texture tab
+// Align on the road texture inside outlines drawn on the 2D view (js/direct.js with a mask).
+let texBlend = null;
+function enterTexture() {
+  texBlend = state.settings.blend;
+  state.settings.blend = 'diffall'; $('set-blend').value = 'diffall'; updateBlendUI(); refreshMaterial();
+  renderRoadInfo();
+}
+function leaveTexture() {
+  setRoadMode(false);
+  if (texBlend) { state.settings.blend = texBlend; $('set-blend').value = texBlend; updateBlendUI(); refreshMaterial(); }
+  texBlend = null;
+}
+function setRoadMode(on) {
+  state.roadMode = on;
+  state.roadDraft = on ? { pts: [], hover: null } : null;
+  $('btn-road').classList.toggle('on', on);
+  controls2d.mouseButtons.LEFT = on || state.drawMode ? null : THREE.MOUSE.PAN;
+  $('pane2d').classList.toggle('outlining', on);
+  if (on && state.settings.layout === '3d') setLayout('split');
+  renderRoadInfo(); requestRender();
+}
+function closeRoad() {
+  const d = state.roadDraft;
+  if (d && d.pts.length >= 3) state.road.push(d.pts);
+  setRoadMode(false);
+}
+function roadClick(e) {
+  const p = groundAt(e, cam2d), d = state.roadDraft;
+  if (!p || !d) return;
+  const scr = (P) => projekt.groundToScreen2d([[P[0], P[1], p[2]]])[0];
+  const near = (P) => { const q = scr(P); return Math.hypot(q[0] - e.clientX, q[1] - e.clientY) < 8; };
+  if (d.pts.length >= 3 && near(d.pts[0])) return closeRoad(); // back on the first corner
+  if (d.pts.length && near(d.pts[d.pts.length - 1])) return; // second half of a double-click
+  d.pts.push([p[0], p[1]]);
+  renderRoadInfo(); requestRender();
+}
+$('pane2d').addEventListener('dblclick', () => { if (state.roadMode) closeRoad(); });
+window.addEventListener('keydown', (e) => {
+  if (!state.roadMode || e.target.closest('input, textarea, select, dialog')) return;
+  if (e.key === 'Enter') closeRoad(); else if (e.key === 'Escape') setRoadMode(false);
+});
+$('btn-road').addEventListener('click', () => setRoadMode(!state.roadMode));
+$('btn-road-undo').addEventListener('click', () => { state.road.pop(); renderRoadInfo(); requestRender(); });
+$('btn-road-clear').addEventListener('click', () => { state.road = []; setRoadMode(false); });
+function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const q = p[(i + 1) % p.length]; a += p[i][0] * q[1] - q[0] * p[i][1]; } return Math.abs(a) / 2; }
+function renderRoadInfo() {
+  const el = $('road-info'), n = state.road.length, d = state.roadDraft;
+  $('btn-road-undo').disabled = $('btn-road-clear').disabled = !n;
+  el.className = 'cal-info' + (n || d ? '' : ' warn');
+  el.textContent = d ? (d.pts.length < 3 ? `Click corners in the 2D view (${d.pts.length} so far, 3 or more needed). Esc cancels.` : `${d.pts.length} corners: double-click, Enter or the first corner closes the outline.`)
+    : n ? `${n} outline${n === 1 ? '' : 's'}, ${state.road.reduce((a, p) => a + polyArea(p), 0).toFixed(0)} m² of road.`
+    : 'No outline yet: all ground the cameras share is compared, cars and kerbs included.';
+}
+// inside any outline (even-odd)
+function roadMask() {
+  if (!state.road.length) return null;
+  const polys = state.road;
+  return (x, y) => {
+    for (const p of polys) {
+      let inside = false;
+      for (let i = 0, j = p.length - 1; i < p.length; j = i++) {
+        if ((p[i][1] > y) !== (p[j][1] > y) && x < ((p[j][0] - p[i][0]) * (y - p[i][1])) / (p[j][1] - p[i][1]) + p[i][0]) inside = !inside;
+      }
+      if (inside) return true;
+    }
+    return false;
+  };
+}
+function texMsg(html, kind = '') { const el = $('tex-msg'); el.className = 'msg ' + kind; el.innerHTML = html; }
+let texUndo = null;
+async function textureAlign() {
+  const shown = state.cams.map((c, k) => k).filter((k) => state.cams[k].visible);
+  const todo = shown.filter((k) => !state.cams[k].locked);
+  if (!todo.length) return texMsg('All cameras are locked: unlock the ones to adjust in step 1.', 'err');
+  if (todo.length === shown.length) return texMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
+  track('texture_align');
+  const mask = roadMask(), pos = $('tex-pos').checked, span = Math.max(1, Math.min(6, +$('tex-span').value || 3));
+  const free = { yaw: true, pitch: true, roll: true, x: pos, y: pos, z: pos };
+  const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
+  const t0 = performance.now(), prog = $('tex-progress'), btns = ['btn-texalign', 'btn-undo-tex', 'btn-road', 'btn-road-undo', 'btn-road-clear'];
+  const say = async (t, frac) => {
+    prog.hidden = false;
+    prog.innerHTML = `<div class="head"><span>Aligning on road texture</span><span>${Math.round((performance.now() - t0) / 1000)} s</span></div><div class="bar"><i style="width:${Math.round(frac * 100)}%"></i></div><ol><li class="now">${esc(t)}</li></ol>`;
+    await nextFrame();
+  };
+  for (const b of btns) $(b).disabled = true;
+  setRoadMode(false);
+  const before = new Map(), after = new Map();
+  try {
+    await say('reading the ground of every camera', 0);
+    for (const k of shown) before.set(k, directFor(k, { search: false, mask, free }));
+    const SWEEPS = 3;
+    for (let sweep = 0; sweep < SWEEPS; sweep++) {
+      let moved = 0;
+      for (const k of todo) {
+        const c = state.cams[k], at = sweep * todo.length + todo.indexOf(k);
+        await say(`round ${sweep + 1} of ${SWEEPS}: ${c.cam.name}`, at / (SWEEPS * todo.length));
+        const d = directFor(k, { mask, free, span: sweep ? Math.min(span, 1) : span });
+        if (!d || !(d.after > d.before + 0.002)) continue;
+        moved = Math.max(moved, ...PARAMS.map((p) => Math.abs(d.nudge[p] - c.cam.nudge[p]) * (p.length > 1 ? 1 : 10)));
+        c.cam.nudge = { ...d.nudge }; applyNudge(c.cam);
+      }
+      if (moved < 0.02) break; // settled
+    }
+    onCameraMoved(); renderCamList();
+    await say('measuring the result', 1);
+    for (const k of shown) after.set(k, directFor(k, { search: false, mask, free }));
+  } finally {
+    prog.hidden = true;
+    for (const b of btns) $(b).disabled = false;
+    renderRoadInfo();
+  }
+  texUndo = snapshot; $('btn-undo-tex').hidden = false;
+  const pct = (d) => (d ? `${Math.round(Math.max(0, d.before) * 100)}%` : '—');
+  $('tex-table').innerHTML = `<table><tr><th>Camera</th><th>Match before</th><th>now</th><th></th></tr>${shown.map((k) => {
+    const c = state.cams[k], b = before.get(k), a = after.get(k);
+    return `<tr><td><i style="background:${c.color}"></i>${esc(c.cam.name)}</td><td>${pct(b)}</td><td><b>${pct(a)}</b></td><td>${!b ? `<span class="warn">shares no road with the others${mask ? ' inside the outline' : ''}</span>` : c.locked ? '🔒 fixed' : ''}</td></tr>`;
+  }).join('')}</table>`;
+  const mean = (m) => { const v = todo.map((k) => m.get(k)).filter(Boolean).map((d) => Math.max(0, d.before)); return v.length ? v.reduce((x, y) => x + y, 0) / v.length : null; };
+  const m0 = mean(before), m1 = mean(after), secs = Math.round((performance.now() - t0) / 1000);
+  if (m0 == null) return texMsg(`The unlocked cameras share no road texture with the others${mask ? ' inside the outline: outline road where two or more cameras overlap' : ''}.`, 'err');
+  const changes = changesSince(snapshot);
+  texMsg(`Done in ${secs} s: road texture match of the adjusted cameras <b>${Math.round(m0 * 100)}% → ${Math.round(m1 * 100)}%</b>.<br>${changes}${m1 < 0.3 ? '<br><span class="warn">The match is still weak: the road may have too little texture here, or the outline holds things that are not flat on the ground.</span>' : ''}`, 'ok');
+}
+$('btn-texalign').addEventListener('click', textureAlign);
+$('btn-undo-tex').addEventListener('click', () => {
+  if (!texUndo) return;
+  state.cams.forEach((c, i) => { if (texUndo[i]) { c.cam.nudge = texUndo[i]; applyNudge(c.cam); } });
+  texUndo = null; $('btn-undo-tex').hidden = true; $('tex-table').innerHTML = '';
+  onCameraMoved(); renderCamList(); texMsg('Cameras put back.', '');
+});
 
 // ---------------------------------------------------------------- results table
 function fmt(v, d) { return v == null ? '—' : v.toFixed(d); }
@@ -3225,10 +3379,12 @@ window.addEventListener('keydown', (e) => {
 });
 
 // ---- main tabs
-const TABS = ['data', 'preview', 'lines', 'align', 'settings'];
+const TABS = ['data', 'preview', 'lines', 'align', 'texture', 'settings'];
 function setTab(t) {
   if (!TABS.includes(t)) t = 'preview';
   if (fsEl && t !== state.tab) exitFull();
+  if (state.tab === 'texture' && t !== 'texture') leaveTexture();
+  if (t === 'texture' && state.tab !== 'texture') enterTexture();
   state.tab = t;
   for (const x of TABS) document.body.classList.toggle('tab-' + x, x === t);
   for (const b of document.querySelectorAll('#main-tabs button')) b.classList.toggle('on', b.dataset.tab === t);
@@ -3241,7 +3397,7 @@ function setTab(t) {
 for (const b of document.querySelectorAll('#main-tabs button')) b.addEventListener('click', () => setTab(b.dataset.tab));
 window.addEventListener('keydown', (e) => {
   if (e.target.closest('input, textarea, select, dialog') || e.metaKey || e.ctrlKey || e.altKey) return;
-  const i = ['1', '2', '3', '4', '5'].indexOf(e.key);
+  const i = ['1', '2', '3', '4', '5', '6'].indexOf(e.key);
   if (i >= 0) setTab(TABS[i]);
 });
 {
@@ -3700,7 +3856,7 @@ async function loadDemoById(id) {
     + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
   $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
   try {
-    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
+    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     await loadFromUrl(`examples/datasets/${d.dir}/calibration.json`);
     applySettings({ blend: 'average', ...d.settings });
@@ -3877,7 +4033,7 @@ async function loadMcapSelection() {
       items.push({ name: f.name, blob: f.image.mime ? new Blob([f.image.bytes], { type: f.image.mime })
         : v ? await videoToJpeg(v, mod.videoCodec(v.format, v.frames[0])) : await rgbaToJpeg(f.image) });
     }
-    state.images.clear(); state.assign = {}; state.lines = []; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
+    state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null; state.frame = 0; state.cmpFrame = -1; state.cmpCalib = false; state.allFrames = false;
     state.activeCam = 0; state.pendingLocked = null;
     $('demo-note').hidden = true;
     await loadItems(items, { source: 'mcap_topics' });
@@ -3911,7 +4067,7 @@ async function loadFromLocation() {
       $('busy').textContent = 'Unpacking embedded data…'; $('busy').hidden = false;
       track('load_data', { source: 'link' });
       const obj = await decodeBundle(embedded);
-      state.images.clear(); state.assign = {}; state.lines = [];
+      state.images.clear(); state.assign = {}; state.lines = []; state.road = []; state.roadDraft = null;
       const errors = await loadObject(obj);
       status(errors.length ? '⚠ ' + errors.join(' · ') : 'Loaded data embedded in the link', errors.length ? 'err' : 'ok');
     } else if (params.get('config')) {
