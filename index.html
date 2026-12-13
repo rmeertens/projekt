@@ -320,7 +320,7 @@
               <div class="cal-card">
                 <button id="btn-autoalign" class="primary" title="Find painted lines, pair them across cameras, calibrate; three rounds">Auto-align ⟳</button>
                 <div><b>Does everything itself.</b> Finds the painted lines, pairs them between cameras and turns the unlocked cameras until they agree. Takes from a few seconds up to two minutes; the steps show below while it runs.
-                  <details class="cal-more">
+                  <details class="cal-more" open>
                     <summary>What it does, and its options</summary>
                     <p>1. Turns each unlocked camera until the road texture it sees matches the other cameras (copes with errors of a few degrees; skipped where the views share too little texture).<br>
                     2. Finds the painted lines in every camera, pairs those seen by two cameras (as <i>auto 1, auto 2…</i>) and calibrates on them, three times with a tighter pairing distance (<span id="cal-tols">40 → 20 → 10 cm</span>) so wrong pairs drop out.<br>
