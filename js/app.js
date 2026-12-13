@@ -2569,8 +2569,8 @@ async function autoProposeLines() {
   $('btn-findlines').disabled = true;
   await nextFrame(); await nextFrame();
   const t0 = performance.now();
-  const r = proposeLines(state.settings.matchTol);
-  $('btn-findlines').disabled = false;
+  let r;
+  try { r = await proposeLinesAsync(state.settings.matchTol); } finally { $('btn-findlines').disabled = false; }
   autoMsg(`Found ${r.segments} line segments; ${r.groups} of them are seen by two or more cameras and were added as <b>auto 1…${r.groups}</b> (${Math.round(performance.now() - t0)} ms). Check them in the images, delete wrong ones, then auto-calibrate.`, r.groups ? 'ok' : 'err');
   const here = state.lines.filter(isActiveSlot).filter((l) => l.label.startsWith(AUTO_PREFIX)).length;
   status(r.groups
@@ -2610,7 +2610,7 @@ async function autoProposePoints() {
   await nextFrame(); await nextFrame();
   const t0 = performance.now();
   let r;
-  try { r = proposePoints(state.settings.matchTol); } finally { for (const b of ['btn-findpoints', 'btn-autopoints']) $(b).disabled = false; }
+  try { r = await proposePointsAsync(state.settings.matchTol); } finally { for (const b of ['btn-findpoints', 'btn-autopoints']) $(b).disabled = false; }
   const ms = Math.round(performance.now() - t0);
   autoMsg(r.groups ? `Found <b>${r.groups}</b> ground points seen by two or more cameras (or frames), added as <b>pt 1…${r.groups}</b> (${ms} ms). Auto-calibrate uses them together with the lines.`
     : 'No ground point was matched between cameras: the overlaps may have no corners (paint corners, dash ends, cracks), or the calibration is too far off (raise the pairing distance).', r.groups ? 'ok' : 'err');
@@ -2664,33 +2664,80 @@ function plainCam(cam) {
   if (f) out.framePose = { ...plainPose(f), cams: f.cams ? Object.fromEntries(Object.entries(f.cams).map(([n, p]) => [n, plainPose(p)])) : undefined };
   return out;
 }
+const canWork = () => !dense.broken && typeof Worker !== 'undefined' && typeof createImageBitmap !== 'undefined';
+// the usable camera slots as the worker wants them (images it does not have yet are sent along)
+async function workerSlots(keep = () => true) {
+  const det = state.settings.det, range = Math.min(state.settings.maxRange, det.range);
+  const slots = [], images = [], forget = [];
+  for (const { c: o, k } of usableSlots()) {
+    if (!keep(o)) continue;
+    const image = o.frameKeys?.[k] ?? o.imageKey, src = state.images.get(image)?.source;
+    if (!src) continue;
+    if (dense.sent.get(image) !== src) {
+      if (dense.sent.has(image)) forget.push(image);
+      images.push([image, await createImageBitmap(src)]);
+      dense.sent.set(image, src);
+    }
+    const cam = camAt(o, k), f = state.frames[k];
+    const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, groundOpts.mode, groundOpts.path?.length, det.cell, det.minPx].join('|');
+    slots.push({ slot: `${cam.name}@${k}`, key, image, cam: plainCam(cam), frame: frameName(k), pose: f.implicit ? null : plainPose(f.cams?.[cam.name] || f), c: o });
+  }
+  return { slots, images, forget, ground: { mode: groundOpts.mode, path: groundOpts.path, h: groundOpts.h },
+    raster: { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx } };
+}
+function workerCall(msg) {
+  const id = ++dense.seq, w = denseWorker();
+  const done = new Promise((resolve, reject) => dense.wait.set(id, { resolve, reject }));
+  w.postMessage({ ...msg, id, slots: msg.slots?.map(({ c, ...s }) => s) }, (msg.images || []).map((i) => i[1]));
+  return done;
+}
+// in the worker when there is one, else on the page
+async function offPage(job, local) {
+  if (!canWork()) return local();
+  try { return await job(); } catch (err) {
+    console.warn('Background job failed, running on the page instead:', err);
+    dense.broken = true;
+    return local();
+  }
+}
+// proposeLines / proposePoints / calibrateOnce in the worker
+async function proposeLinesAsync(tol) {
+  return offPage(async () => {
+    const det = state.settings.det;
+    const r = await workerCall({ ...(await workerSlots()), op: 'lines', prefix: AUTO_PREFIX, match: { angTol: det.angTol, distTol: tol, gapTol: 1.0 },
+      det: { minThr: det.minThr, seg: segOpts(), refine: det.refine, searchM: det.searchM } });
+    state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX)).concat(r.lines);
+    return { segments: r.segments, groups: r.groups };
+  }, () => proposeLines(tol));
+}
+async function proposePointsAsync(tol) {
+  return offPage(async () => {
+    const r = await workerCall({ ...(await workerSlots()), op: 'points', prefix: PT_PREFIX, match: { tol, maxGroups: state.settings.maxPoints } });
+    state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX)).concat(r.lines);
+    return { groups: r.groups };
+  }, () => proposePoints(tol));
+}
+async function calibrateOnceAsync() {
+  return offPage(async () => {
+    const pc = (cam) => { const o = plainCam(cam); delete o.framePose; return o; };
+    const res = await workerCall({ op: 'calibrate', ground: { mode: groundOpts.mode, path: groundOpts.path, h: groundOpts.h },
+      cams: state.cams.map((c) => ({ cam: pc(c.cam), locked: !!c.locked })), lines: shownLines(),
+      frames: state.frames.map((f) => ({ name: f.name, implicit: !!f.implicit, ...(f.implicit ? {} : plainPose(f)), cams: f.cams ? Object.fromEntries(Object.entries(f.cams).map(([n, p]) => [n, plainPose(p)])) : undefined })),
+      groundZ: state.settings.groundZ, free: freeParams(), farD: state.settings.farD, heights: !!state.settings.heights });
+    return applyCalResult(res);
+  }, () => calibrateOnce());
+}
 async function directForAsync(ci, opts = {}) {
   const { search = true, only = null, span, road = null, free = null } = opts;
   const local = () => directFor(ci, { search, only, span, free, mask: road?.length ? polyMask(road) : null });
-  if (dense.broken || typeof Worker === 'undefined' || typeof createImageBitmap === 'undefined') return local();
+  if (!canWork()) return local();
   try {
-    const c = state.cams[ci], det = state.settings.det, range = Math.min(state.settings.maxRange, det.range);
-    const slots = [], images = [], forget = [];
-    for (const { c: o, k } of usableSlots()) {
-      if (o !== c && only && !only.has(o)) continue;
-      const image = o.frameKeys?.[k] ?? o.imageKey, src = state.images.get(image)?.source;
-      if (!src) continue;
-      if (dense.sent.get(image) !== src) {
-        if (dense.sent.has(image)) forget.push(image);
-        images.push([image, await createImageBitmap(src)]);
-        dense.sent.set(image, src);
-      }
-      const cam = camAt(o, k), f = state.frames[k];
-      const key = [cam.R.join(), cam.C.join(), cam.fx, cam.fy, cam.cx, cam.cy, cam.dist.join(), range, state.settings.groundZ, groundOpts.mode, groundOpts.path?.length, det.cell, det.minPx].join('|');
-      slots.push({ slot: `${cam.name}@${k}`, key, image, cam: plainCam(cam), target: o === c, F: o === c && !f.implicit ? plainPose(f.cams?.[cam.name] || f) : null });
-    }
-    const id = ++dense.seq, w = denseWorker();
-    const done = new Promise((resolve, reject) => dense.wait.set(id, { resolve, reject }));
-    w.postMessage({ id, forget, images, slots, ground: { mode: groundOpts.mode, path: groundOpts.path, h: groundOpts.h },
-      raster: { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx },
+    const c = state.cams[ci];
+    const job = await workerSlots((o) => o === c || !only || only.has(o));
+    for (const s of job.slots) { s.target = s.c === c; s.F = s.target ? s.pose : null; }
+    return await workerCall({ ...job,
       base: { baseR: [...c.cam.baseR], baseC: [...c.cam.baseC], nudge: { ...c.cam.nudge } },
-      opts: { free: free || freeParams(), search, ...(span ? { span } : {}) }, road }, images.map((i) => i[1]));
-    return await done;
+      opts: { free: free || freeParams(), search, ...(span ? { span } : {}) }, road });
   } catch (err) {
     console.warn('Background alignment failed, running on the page instead:', err);
     dense.broken = true;
@@ -2726,6 +2773,9 @@ function calibrateOnce() {
   const frameOf = (l) => { const k = frameIdx(l), f = state.frames[k]; return k < 0 ? undefined : f.implicit ? null : f.cams?.[l.camera] || f; };
   clearTimeout(heightsTimer); refreshHeights(); // heights at the cameras' current poses
   const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD, heights: new Map([...heights].map(([k, v]) => [k, v.h])) });
+  return applyCalResult(res);
+}
+function applyCalResult(res) {
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
   for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
@@ -2748,10 +2798,12 @@ function changesSince(snapshot) {
 const unlinkedNote = (res) => (res.unconnected.length ? `<br><span class="warn">Not linked to a locked camera, left as is: ${res.unconnected.map(esc).join(', ')}</span>` : '');
 
 let calUndo = null;
-function runAutoCalibrate() {
+async function runAutoCalibrate() {
   track('auto_calibrate');
   const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
-  const res = calibrateOnce();
+  $('btn-autocal').disabled = true;
+  let res;
+  try { res = await calibrateOnceAsync(); } finally { $('btn-autocal').disabled = false; }
   if (!res.ok) return autoMsg(calibrationErr(res), 'err');
   calUndo = snapshot;
   renderCamList();
@@ -2789,12 +2841,12 @@ async function autoAlignRun() {
     try {
       for (let i = 0; i < tols.length; i++) {
         await progress.at(base + i, 'finding and pairing lines…');
-        r = proposeLines(tols[i]);
-        if (state.settings.alignPoints) { await progress.at(base + i, `${r.groups} lines paired; matching ground points…`, 0.5); r.points = proposePoints(tols[i]).groups; }
+        r = await proposeLinesAsync(tols[i]);
+        if (state.settings.alignPoints) { await progress.at(base + i, `${r.groups} lines paired; matching ground points…`, 0.5); r.points = (await proposePointsAsync(tols[i])).groups; }
         await progress.at(base + i, `${r.groups} lines${r.points != null ? ` and ${r.points} points` : ''} paired; moving the cameras…`, 0.7);
         if (r.groups === 0 && !r.points) break;
         if (!state.cams.some((c) => !c.locked && c.visible)) break;
-        const ri = calibrateOnce();
+        const ri = await calibrateOnceAsync();
         if (!ri.ok) { if (!res) res = ri; break; }
         res = ri; rounds = i + 1;
         progress.note(base + i, `${r.groups} lines${r.points != null ? ` and ${r.points} points` : ''} paired, ${(ri.after * 100).toFixed(1)} cm apart afterwards`);
