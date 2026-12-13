@@ -64,6 +64,7 @@ textarea#calib {
 .msg { margin-top: 6px; font-size: 12px; white-space: pre-wrap; }
 .msg.err { color: var(--bad); }
 .msg.ok { color: var(--ok); }
+.msg .how { color: var(--muted); display: block; margin-top: 3px; }
 .msg .warn { color: var(--warn); display: block; }
 
 .cam-list { display: flex; flex-direction: column; gap: 6px; }
@@ -385,6 +386,22 @@ body.tab-settings #same-bar { display: none !important; }
 .cal-cams .note.warn { color: var(--warn); }
 .cal-card { display: grid; grid-template-columns: 118px 1fr; gap: 10px; align-items: start; margin-top: 7px; padding: 7px; background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; }
 .cal-card button { width: 100%; }
+.auto-progress { margin-top: 8px; padding: 8px 9px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 7px; }
+.auto-progress .head { display: flex; justify-content: space-between; font-weight: 600; color: var(--text); }
+.auto-progress .bar { position: relative; height: 6px; margin: 6px 0; border-radius: 3px; background: #0d141d; overflow: hidden; }
+.auto-progress .bar i { position: absolute; inset: 0 auto 0 0; background: var(--accent); border-radius: 3px; transition: width .2s; }
+/* a transform animation keeps moving while the page is busy computing */
+.auto-progress .bar::after { content: ''; position: absolute; inset: 0; width: 30%; background: linear-gradient(90deg, transparent, rgba(255,255,255,.45), transparent); animation: sweep 1.2s linear infinite; will-change: transform; }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(430%); } }
+.auto-progress ol { margin: 0; padding: 0; list-style: none; }
+.auto-progress li { padding: 1px 0 1px 18px; position: relative; color: var(--muted); }
+.auto-progress li::before { content: '○'; position: absolute; left: 2px; }
+.auto-progress li.done { color: #c5cfdc; }
+.auto-progress li.done::before { content: '✓'; color: var(--ok); }
+.auto-progress li.now { color: var(--text); font-weight: 600; }
+.auto-progress li.now::before { content: '▶'; color: var(--accent); }
+.auto-progress li small { font-weight: 400; color: var(--muted); }
+.cal-more .opt-params { margin-top: 5px; }
 .cal-info { color: var(--accent); }
 .cal-info.warn { color: var(--warn); }
 .cal-tol { display: flex; gap: 5px; align-items: center; margin-top: 5px; color: var(--muted); }

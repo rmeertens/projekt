@@ -249,39 +249,44 @@
           <div class="cal-step">
             <div class="cal-num">1</div>
             <div class="cal-body">
-              <b>Pick the reference.</b> Locked cameras (🔒) stay exactly where they are; every unlocked camera is turned until its lines match theirs. Click a camera to switch it between <i>fixed</i> and <i>adjusted</i>:
+              <b>Lock the cameras you trust.</b> Locked cameras (🔒) stay put; the others are moved to match them. Click a camera to switch it:
               <div id="cal-cams" class="cal-cams"></div>
-              <div class="opt-params">
-                <span title="Which extrinsics the unlocked cameras may change">Unlocked cameras may change:</span>
-                <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
-                <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
-                <label><input id="opt-roll" type="checkbox" checked>roll</label>
-                <label><input id="opt-x" type="checkbox">x</label>
-                <label><input id="opt-y" type="checkbox">y</label>
-                <label><input id="opt-z" type="checkbox">z</label>
-              </div>
+              <details class="cal-more">
+                <summary>What the unlocked cameras may change</summary>
+                <div class="opt-params">
+                  <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
+                  <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
+                  <label><input id="opt-roll" type="checkbox" checked>roll</label>
+                  <label><input id="opt-x" type="checkbox">x</label>
+                  <label><input id="opt-y" type="checkbox">y</label>
+                  <label><input id="opt-z" type="checkbox">z</label>
+                </div>
+                <p>Rotation only by default: lines on the ground rarely pin down a camera's position as well.</p>
+              </details>
             </div>
           </div>
           <div class="cal-step">
             <div class="cal-num">2</div>
             <div class="cal-body">
-              <b>Run one of the two.</b> Both only move the unlocked cameras; <i>Undo</i> puts them back.
-              <div class="cal-card">
-                <button id="btn-autocal" class="primary" title="Turn the unlocked cameras until the already paired lines coincide on the ground">Auto-calibrate</button>
-                <div><b>Uses your paired lines.</b> Takes the lines that already have the same label in two or more cameras (the table below, your own and <i>auto</i> ones) and turns the unlocked cameras until those copies land on top of each other on the ground. The lines themselves are not changed. <span id="cal-info-lines" class="cal-info"></span></div>
-              </div>
+              <b>Align.</b> Press one button; only the unlocked cameras move, and <i>Undo</i> puts them back.
               <div class="cal-card">
                 <button id="btn-autoalign" class="primary" title="Find painted lines, pair them across cameras, calibrate; three rounds">Auto-align ⟳</button>
-                <div><b>Needs no lines.</b> First turns each unlocked camera until the road texture it sees matches what the other cameras see there (this copes with errors of a few degrees; it is skipped where the views share too little texture to tell). Then finds the painted lines in every camera itself, pairs those seen by two cameras (as <i>auto 1, auto 2…</i>), runs Auto-calibrate, and repeats that three times with a tighter pairing distance (<span id="cal-tols">40 → 20 → 10 cm</span>): once the cameras are closer, wrong pairs drop out. Your own lines are kept and used too; earlier <i>auto</i> lines are replaced. A camera whose correction would exceed 5° or 0.5 m is put back and left alone: such jumps come from wrongly paired lines.
-                  <label class="cal-tol" title="How far apart (m) the same line may land in two cameras to still be paired; the first round uses this, later rounds half and a quarter">first round pairs lines ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m apart</label>
+                <div><b>Does everything itself.</b> Finds the painted lines, pairs them between cameras and turns the unlocked cameras until they agree. Takes from a few seconds up to two minutes; the steps show below while it runs.
+                  <details class="cal-more">
+                    <summary>What it does, and its options</summary>
+                    <p>1. Turns each unlocked camera until the road texture it sees matches the other cameras (copes with errors of a few degrees; skipped where the views share too little texture).<br>
+                    2. Finds the painted lines in every camera, pairs those seen by two cameras (as <i>auto 1, auto 2…</i>) and calibrates on them, three times with a tighter pairing distance (<span id="cal-tols">40 → 20 → 10 cm</span>) so wrong pairs drop out.<br>
+                    Your own lines are kept and used too; earlier <i>auto</i> lines are replaced. A camera whose correction would exceed 5° or 0.5 m is put back and left alone: such jumps come from wrongly paired lines.</p>
+                    <label class="cal-tol" title="How far apart (m) the same line may land in two cameras to still be paired; the first round uses this, later rounds half and a quarter">first round pairs lines ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m apart</label>
+                    <label class="cal-tol" title="Auto-align also matches ground points in every round"><input id="set-align-points" type="checkbox"> Auto-align uses points too</label>
+                  </details>
                 </div>
               </div>
               <div class="cal-card">
-                <button id="btn-autopoints" title="Find ground points seen by two or more cameras and add them as pt 1, pt 2…; then Auto-calibrate">Auto-detect points</button>
-                <div><b>Matching points instead of lines.</b> Finds corners on the road (paint corners, dash ends, cracks, manhole covers) in every camera's ground image and pairs those that look the same in two or more cameras or frames (as <i>pt 1, pt 2…</i>, within the pairing distance above). A point pins both directions, so it helps where the paint runs one way. <i>Auto-calibrate</i> then uses them together with the lines.
-                  <label class="cal-tol" title="Auto-align also matches ground points in every round"><input id="set-align-points" type="checkbox"> Auto-align uses points too</label>
-                </div>
+                <button id="btn-autocal" title="Turn the unlocked cameras until the already paired lines coincide on the ground">Auto-calibrate</button>
+                <div><b>Uses only your paired lines</b> (same label in two or more cameras, from the <i>Lines</i> tab). Instant; the lines are not changed. <span id="cal-info-lines" class="cal-info"></span></div>
               </div>
+              <div id="auto-progress" class="auto-progress" hidden></div>
               <div class="row"><button id="btn-undo-cal" hidden title="Put the cameras back where they were before the last Auto-calibrate / Auto-align">↶ Undo calibration</button></div>
               <div id="auto-msg" class="msg"></div>
             </div>
@@ -289,14 +294,15 @@
           <div class="cal-step">
             <div class="cal-num">3</div>
             <div class="cal-body">
-              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>Fade A ↔ B</i>, or <i>Compare → initial calibration</i> for before / after). Keep it with <i>Download calibration</i> in the camera list.
+              <b>Check</b> the table below (✓ = within the thresholds) and the <i>Preview</i> tab (<i>All frames</i>, <i>Fade A ↔ B</i>, or <i>Compare → initial calibration</i> for before / after). Keep it with <i>Download calibration</i> in the camera list.
               <details class="cal-more">
-                <summary>Only find lines, without moving cameras</summary>
+                <summary>More tools: only find lines or points, without moving cameras</summary>
                 <div class="row">
                   <button id="btn-autolines" title="Find painted lines in every camera and pair up those seen by two or more cameras">Auto-propose lines</button>
+                  <button id="btn-autopoints" title="Find ground points seen by two or more cameras and add them as pt 1, pt 2…; then Auto-calibrate">Auto-detect points</button>
                   <button id="btn-clear-auto" title="Remove all lines labelled 'auto …'">Clear auto</button>
                 </div>
-                <p>Adds the painted lines seen by two or more cameras as <i>auto 1, auto 2…</i> so you can check them (and delete wrong ones) in the Lines tab before running <i>Auto-calibrate</i>.</p>
+                <p><i>Auto-propose lines</i> adds the painted lines seen by two or more cameras as <i>auto 1, auto 2…</i>; <i>Auto-detect points</i> adds road corners (paint corners, dash ends, cracks, manhole covers) that look the same in two or more cameras or frames as <i>pt 1, pt 2…</i> (a point pins both directions, so it helps where the paint runs one way). Check them in the Lines tab, delete wrong ones, then run <i>Auto-calibrate</i>.</p>
               </details>
             </div>
           </div>

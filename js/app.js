@@ -2519,6 +2519,27 @@ function directFor(ci, { search = true, only = null, span } = {}) {
   return directAlign({ target: { cam: c.cam, slots }, refs, free: freeParams(), search, ...(span ? { span } : {}) });
 }
 
+// Step list shown while Auto-align runs: what is done, what runs now, what is still to come.
+const progress = {
+  steps: [], t0: 0,
+  start(title, labels) { this.title = title; this.steps = labels.map((label) => ({ label, state: '', detail: '' })); this.t0 = performance.now(); this.busy(true); this.draw(); },
+  add(labels) { this.steps.push(...labels.map((label) => ({ label, state: '', detail: '' }))); this.draw(); },
+  // step i runs now (earlier ones are done); frac: how far along it is
+  async at(i, detail = '', frac = 0) {
+    this.steps.forEach((s, k) => { if (k < i) { if (s.state !== 'skip') s.state = 'done'; } else if (k === i) { s.state = 'now'; s.detail = detail; s.frac = frac; } });
+    this.draw(); await nextFrame();
+  },
+  note(i, detail) { this.steps[i].detail = detail; },
+  draw() {
+    const el = $('auto-progress'), n = this.steps.length;
+    const done = this.steps.reduce((a, s) => a + (s.state === 'done' ? 1 : s.state === 'now' ? s.frac || 0 : 0), 0);
+    el.hidden = false;
+    el.innerHTML = `<div class="head"><span>${esc(this.title)}</span><span>${Math.round((performance.now() - this.t0) / 1000)} s</span></div><div class="bar"><i style="width:${Math.round((100 * done) / n)}%"></i></div>`
+      + `<ol>${this.steps.map((s) => `<li class="${s.state === 'skip' ? 'done' : s.state}">${esc(s.label)}${s.detail ? ` <small>${esc(s.detail)}</small>` : ''}</li>`).join('')}</ol>`;
+  },
+  busy(on) { for (const b of ['btn-autoalign', 'btn-autocal', 'btn-autolines', 'btn-autopoints', 'btn-undo-cal']) $(b).disabled = on; },
+  end() { $('auto-progress').hidden = true; this.busy(false); },
+};
 const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
 // one solver run; applies the result to the cameras
 function calibrateOnce() {
@@ -2566,6 +2587,10 @@ function runAutoCalibrate() {
 const DENSE_MIN = 0.4, DENSE_GAIN = 0.1; // ground correlation from which the dense step is trusted, and the gain it must bring
 const ALIGN_MAX_DEG = 5, ALIGN_MAX_M = 0.5;
 async function autoAlign() {
+  if (!$('auto-progress').hidden) return;
+  try { await autoAlignRun(); } finally { progress.end(); }
+}
+async function autoAlignRun() {
   track('auto_align');
   if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
   if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
@@ -2574,19 +2599,25 @@ async function autoAlign() {
   const tol0 = state.settings.matchTol;
   const tols = [tol0, tol0 / 2, Math.max(0.08, tol0 / 4)];
   // the line rounds from the poses the cameras have now: pair, calibrate, tighten
-  const lineRounds = async (what) => {
+  const cm = (t) => Math.round(t * 100);
+  const roundLabels = (again) => tols.map((t, i) => `${again ? 'Again from the original poses, round' : 'Round'} ${i + 1}: pair lines within ${cm(t)} cm, move the cameras`);
+  $('auto-msg').textContent = '';
+  progress.start('Auto-align is running…', ['Compare the road texture between cameras', ...roundLabels(false)]);
+  const lineRounds = async (base) => {
     const held = new Set(), start = state.cams.map((c) => ({ ...c.cam.nudge }));
     let res, r, rounds = 0;
     try {
       for (let i = 0; i < tols.length; i++) {
-        autoMsg(`Auto-align${what} round ${i + 1} / ${tols.length}: matching lines within ${Math.round(tols[i] * 100)} cm…`); await nextFrame();
+        await progress.at(base + i, 'finding and pairing lines…');
         r = proposeLines(tols[i]);
-        if (state.settings.alignPoints) { autoMsg(`Auto-align${what} round ${i + 1} / ${tols.length}: matching ground points within ${Math.round(tols[i] * 100)} cm…`); await nextFrame(); r.points = proposePoints(tols[i]).groups; }
+        if (state.settings.alignPoints) { await progress.at(base + i, `${r.groups} lines paired; matching ground points…`, 0.5); r.points = proposePoints(tols[i]).groups; }
+        await progress.at(base + i, `${r.groups} lines${r.points != null ? ` and ${r.points} points` : ''} paired; moving the cameras…`, 0.7);
         if (r.groups === 0 && !r.points) break;
         if (!state.cams.some((c) => !c.locked && c.visible)) break;
         const ri = calibrateOnce();
         if (!ri.ok) { if (!res) res = ri; break; }
         res = ri; rounds = i + 1;
+        progress.note(base + i, `${r.groups} lines${r.points != null ? ` and ${r.points} points` : ''} paired, ${(ri.after * 100).toFixed(1)} cm apart afterwards`);
         // implausible jumps: back to the start, held still from now on
         let jumped = false;
         state.cams.forEach((c, k) => {
@@ -2614,7 +2645,8 @@ async function autoAlign() {
     for (let sweep = 0; sweep < (todo.length > 1 ? 2 : 1); sweep++) {
       for (const k of todo) {
         const c = state.cams[k];
-        autoMsg(`Auto-align: comparing the ground seen by ${esc(c.cam.name)} with the other cameras…`); await nextFrame();
+        const nSweep = todo.length > 1 ? 2 : 1, at = sweep * todo.length + todo.indexOf(k);
+        await progress.at(0, `${c.cam.name} (${at + 1} of ${nSweep * todo.length})`, at / (nSweep * todo.length));
         const d = directFor(k);
         if (!d || d.after < DENSE_MIN || d.after < d.before + DENSE_GAIN) continue;
         c.cam.nudge = { ...d.nudge }; applyNudge(c.cam);
@@ -2622,18 +2654,20 @@ async function autoAlign() {
       }
     }
     if (denseStart) { onCameraMoved(); denseStart = state.cams.map((c) => ({ ...c.cam.nudge })); }
-  }
+    progress.note(0, denseStart ? 'cameras turned to match' : 'no clear match, cameras left as they are');
+  } else progress.steps[0].state = 'skip', progress.note(0, 'skipped: no rotation may change');
   const ok = (o) => !!(o.res && o.res.ok);
   let out = null, viaDense = false;
   if (denseStart) {
-    const a = await lineRounds(' (from the ground texture)');
+    progress.add(roundLabels(true)); // the better of the two starts is kept
+    const a = await lineRounds(1);
     restore(snapshot);
-    const b = await lineRounds('');
+    const b = await lineRounds(1 + tols.length);
     const better = ok(a) && (!ok(b) || a.res.pairs > b.res.pairs * 1.1 || (a.res.pairs >= b.res.pairs * 0.9 && a.res.after <= b.res.after));
     out = better ? a : b; viaDense = better;
     if (better) { state.lines = a.lines; restore(a.nudges); }
     else if (!ok(b)) { out = a; viaDense = true; state.lines = a.lines; restore(denseStart); }
-  } else out = await lineRounds('');
+  } else out = await lineRounds(1);
   const { res, r, rounds, held } = out;
   onLinesChanged(true);
   if (!ok(out) && !viaDense) {
@@ -2653,8 +2687,9 @@ async function autoAlign() {
   renderCamList();
   $('btn-undo-cal').hidden = false;
   const heldNote = held.size ? `<br><b>Not moved:</b> ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')}: the lines found would have turned ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Check ${held.size === 1 ? 'its' : 'their'} lines (or mark a few by hand) and use Auto-calibrate.` : '';
-  autoMsg(`Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map((t) => Math.round(t * 100)).join(' → ')} cm, ${((performance.now() - t0) / 1000).toFixed(1)} s). `
-    + `${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain; RMS misalignment <b>${(res.after * 100).toFixed(1)} cm</b> over ${res.pairs} pairs.<br>${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}${viaDense ? '<br>Started from a coarse match of the ground texture between the cameras.' : ''}`, 'ok');
+  autoMsg(`<b>Done in ${((performance.now() - t0) / 1000).toFixed(0)} s: ${res.pairs} line pairs are now ${(res.after * 100).toFixed(1)} cm apart (RMS).</b><br>`
+    + `${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}<br>`
+    + `<span class="how">Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map(cm).join(' → ')} cm); ${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain.${viaDense ? ' Started from a coarse match of the ground texture between the cameras.' : ''} Look at the result in the Preview tab; ↶ Undo calibration puts the cameras back.</span>`, 'ok');
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
