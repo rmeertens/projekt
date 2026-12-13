@@ -1,0 +1,282 @@
+{
+ "world_up": "z",
+ "ground_height": -0.918,
+ "cameras": [
+  {
+   "name": "front_left",
+   "image": "images/f0/front_left.jpg",
+   "width": 1408,
+   "height": 376,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 552.554261,
+    "fy": 552.554261,
+    "cx": 682.049453,
+    "cy": 238.769549,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     1.575268,
+     -0.004391,
+     0.65
+    ],
+    "rotation_matrix": [
+     [
+      0.037793348,
+      -0.101579352,
+      0.994109107
+     ],
+     [
+      -0.999284179,
+      -0.00190333,
+      0.037795329
+     ],
+     [
+      -0.001946805,
+      -0.994825851,
+      -0.101577759
+     ]
+    ]
+   }
+  },
+  {
+   "name": "front_right",
+   "image": "images/f0/front_right.jpg",
+   "width": 1408,
+   "height": 376,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 552.554261,
+    "fy": 552.554261,
+    "cx": 682.049453,
+    "cy": 238.769549,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     1.597724,
+     -0.598149,
+     0.648843
+    ],
+    "rotation_matrix": [
+     [
+      0.037792735,
+      -0.101578542,
+      0.994109427
+     ],
+     [
+      -0.999283994,
+      -0.001904019,
+      0.037795141
+     ],
+     [
+      -0.001946368,
+      -0.994825371,
+      -0.1015782
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fisheye_left",
+   "image": "images/f0/fisheye_left.jpg",
+   "width": 1000,
+   "height": 1000,
+   "intrinsics": {
+    "model": "fisheye",
+    "fx": 297.0589,
+    "fy": 296.9402,
+    "cx": 511.959,
+    "cy": 503.975,
+    "distortion": [
+     -0.0098891,
+     0.0100402,
+     -0.0022078,
+     -0.0003367
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     0.726404,
+     0.149966,
+     1.06864
+    ],
+    "rotation_matrix": [
+     [
+      0.999518509,
+      0.004127659,
+      -0.030752453
+     ],
+     [
+      0.030792667,
+      -0.010060842,
+      0.999475158
+     ],
+     [
+      0.003816097,
+      -0.999940869,
+      -0.0101831
+     ]
+    ]
+   }
+  },
+  {
+   "name": "fisheye_right",
+   "image": "images/f0/fisheye_right.jpg",
+   "width": 1000,
+   "height": 1000,
+   "intrinsics": {
+    "model": "fisheye",
+    "fx": 298.6301,
+    "fy": 298.5314,
+    "cx": 499.059,
+    "cy": 498.532,
+    "distortion": [
+     -0.0232662,
+     0.0236146,
+     -0.0065691,
+     -3.44e-05
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     0.701684,
+     -0.746365,
+     1.075198
+    ],
+    "rotation_matrix": [
+     [
+      -0.99968217,
+      0.000570341,
+      -0.025203832
+     ],
+     [
+      0.025203383,
+      -0.000782081,
+      -0.999682038
+     ],
+     [
+      -0.000589871,
+      -0.999999531,
+      0.000767458
+     ]
+    ]
+   }
+  }
+ ],
+ "frames": [
+  {
+   "name": "f0",
+   "time": 70.5,
+   "pose": {
+    "position": [
+     2416.3232,
+     -128.1376,
+     123.1593
+    ],
+    "quaternion_wxyz": [
+     0.411566718,
+     -0.007059727,
+     0.006976753,
+     -0.911325585
+    ]
+   },
+   "images": {
+    "front_left": "images/f0/front_left.jpg",
+    "front_right": "images/f0/front_right.jpg",
+    "fisheye_left": "images/f0/fisheye_left.jpg",
+    "fisheye_right": "images/f0/fisheye_right.jpg"
+   }
+  },
+  {
+   "name": "f1",
+   "time": 71.0,
+   "pose": {
+    "position": [
+     2411.169,
+     -134.1474,
+     123.2263
+    ],
+    "quaternion_wxyz": [
+     0.422547785,
+     -0.009491688,
+     0.014149866,
+     -0.906180478
+    ]
+   },
+   "images": {
+    "front_left": "images/f1/front_left.jpg",
+    "front_right": "images/f1/front_right.jpg",
+    "fisheye_left": "images/f1/fisheye_left.jpg",
+    "fisheye_right": "images/f1/fisheye_right.jpg"
+   }
+  },
+  {
+   "name": "f2",
+   "time": 71.5,
+   "pose": {
+    "position": [
+     2406.1606,
+     -140.3021,
+     123.3108
+    ],
+    "quaternion_wxyz": [
+     0.436653028,
+     -0.012059672,
+     0.012208789,
+     -0.89946631
+    ]
+   },
+   "images": {
+    "front_left": "images/f2/front_left.jpg",
+    "front_right": "images/f2/front_right.jpg",
+    "fisheye_left": "images/f2/fisheye_left.jpg",
+    "fisheye_right": "images/f2/fisheye_right.jpg"
+   }
+  },
+  {
+   "name": "f3",
+   "time": 72.0,
+   "pose": {
+    "position": [
+     2401.2941,
+     -146.6855,
+     123.3884
+    ],
+    "quaternion_wxyz": [
+     0.450650361,
+     -0.011894408,
+     0.009784624,
+     -0.892567665
+    ]
+   },
+   "images": {
+    "front_left": "images/f3/front_left.jpg",
+    "front_right": "images/f3/front_right.jpg",
+    "fisheye_left": "images/f3/fisheye_left.jpg",
+    "fisheye_right": "images/f3/fisheye_right.jpg"
+   }
+  }
+ ]
+}

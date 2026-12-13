@@ -3539,6 +3539,8 @@ const DEMOS = [
     settings: { maxRange: 20 }, source: 'Argoverse 2 Sensor Dataset (Argo AI), val log 1f434d15', url: 'https://www.argoverse.org', license: 'CC BY-NC-SA 4.0' },
   { id: 'kitti', group: 'Open datasets', title: 'KITTI · stereo', sub: '2 colour cameras, 4 frames · lane dashes, tram tracks', dir: 'kitti-tram',
     settings: { maxRange: 30 }, source: 'KITTI raw data (KIT / TTIC), 2011_09_26_drive_0001', url: 'https://www.cvlibs.net/datasets/kitti/raw_data.php', license: 'CC BY-NC-SA 3.0' },
+  { id: 'kitti360', group: 'Open datasets', title: 'KITTI-360 · stereo + fisheyes', sub: '2 front cameras, 2 side fisheyes (180°), 4 frames · lane dashes', dir: 'kitti360-lanes',
+    settings: { maxRange: 20 }, source: 'KITTI-360 (Tübingen / KIT), 2013_05_28_drive_0003', url: 'https://www.cvlibs.net/datasets/kitti-360/', license: 'CC BY-NC-SA 3.0' },
 ];
 function renderDemoMenu() {
   const el = $('demo-list');

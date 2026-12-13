@@ -29,6 +29,7 @@ The page has five tabs (keys `1`–`5`): **Data** (the start page: what Projekt 
 | nuScenes · Boston | `?demo=nuscenes` | 6 pinhole (undistorted) | 5, 0.5 s apart, per-camera poses | nuScenes v1.0-mini scene-0103, CC BY-NC-SA 4.0 |
 | Argoverse 2 · crosswalk | `?demo=argoverse2` | 7 ring cameras (pinhole, images already undistorted) | 4, per-camera poses | Argoverse 2 Sensor, val log 1f434d15, CC BY-NC-SA 4.0 |
 | KITTI · stereo | `?demo=kitti` | 2 colour cameras (rectified) | 4, OXTS poses | KITTI raw 2011_09_26_drive_0001, CC BY-NC-SA 3.0 |
+| KITTI-360 · stereo + fisheyes | `?demo=kitti360` | 2 front cameras (rectified), 2 side fisheyes (180°) | 4, GPS/IMU poses | KITTI-360 2013_05_28_drive_0003, CC BY-NC-SA 3.0 |
 
 The dataset excerpts are for non-commercial use only (see the README in each folder). Ground heights come from a plane fitted to each dataset's lidar; projecting that lidar through the converted calibrations lands on the right pixels in every camera.
 
