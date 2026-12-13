@@ -97,8 +97,9 @@ function jobCalibrate(m) {
     const H = estimateHeights({ lines: m.lines, cams: m.cams, poseOf: at, groundOf: (l) => groundFor(frameOf(l), m.groundZ).z, farD: m.farD });
     heights = new Map([...H].map(([k, v]) => [k, v.h]));
   }
-  const res = autoCalibrate({ cams: m.cams, lines: m.lines, groundZ: m.groundZ, free: m.free, frameOf, farD: m.farD, heights });
-  return { ...res, nudges: res.nudges ? [...res.nudges] : undefined };
+  const res = autoCalibrate({ cams: m.cams, lines: m.lines, groundZ: m.groundZ, free: m.free, frameOf, farD: m.farD, heights,
+    rig: m.rig ? { frames: m.frames, indexOf: (l) => (l.frame == null || l.frame === '' ? 0 : fi.get(l.frame) ?? -1) } : null });
+  return { ...res, nudges: res.nudges ? [...res.nudges] : undefined, frameMoves: res.frameMoves ? [...res.frameMoves] : undefined };
 }
 
 self.onmessage = async (e) => {

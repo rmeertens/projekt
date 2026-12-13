@@ -301,8 +301,9 @@
               <b>Lock the cameras you trust.</b> Locked cameras (🔒) stay put; the others are moved to match them. Click a camera to switch it:
               <div id="cal-cams" class="cal-cams"></div>
               <details class="cal-more" open>
-                <summary>What the unlocked cameras may change</summary>
-                <div class="opt-params">
+                <summary>What may change</summary>
+                <label class="opt-scope"><input id="opt-cams" type="checkbox" checked><span><b>Perturb rig</b>: move the unlocked cameras relative to each other. One pose per camera, the same in every frame.</span></label>
+                <div class="opt-params" id="opt-cam-params">
                   <label><input id="opt-yaw" type="checkbox" checked>yaw</label>
                   <label><input id="opt-pitch" type="checkbox" checked>pitch</label>
                   <label><input id="opt-roll" type="checkbox" checked>roll</label>
@@ -311,6 +312,7 @@
                   <label><input id="opt-z" type="checkbox">z</label>
                 </div>
                 <p>Rotation only by default: lines on the ground rarely pin down a camera's position as well.</p>
+                <label class="opt-scope seq-only"><input id="opt-frames" type="checkbox"><span><b>Change rig positions</b>: move the whole rig in each frame (shift along the ground and heading), so the frames of a sequence line up. The first frame stays, and it needs lines or points seen in two or more frames. Saved in the frame poses of the downloaded calibration.</span></label>
               </details>
             </div>
           </div>

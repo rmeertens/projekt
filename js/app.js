@@ -1,12 +1,12 @@
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
-  parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
+  parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList, rigPoseOut,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
   groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround, pixelRayWorld, pairScale,
 } from './camera.js';
 import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
-import { autoCalibrate, estimateHeights, PARAMS } from './optimize.js';
+import { autoCalibrate, estimateHeights, movePose, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
@@ -2766,7 +2766,7 @@ async function calibrateOnceAsync() {
     const res = await workerCall({ op: 'calibrate', ground: { mode: groundOpts.mode, path: groundOpts.path, h: groundOpts.h },
       cams: state.cams.map((c) => ({ cam: pc(c.cam), locked: !!c.locked })), lines: shownLines(),
       frames: state.frames.map((f) => ({ name: f.name, implicit: !!f.implicit, ...(f.implicit ? {} : plainPose(f)), cams: f.cams ? Object.fromEntries(Object.entries(f.cams).map(([n, p]) => [n, plainPose(p)])) : undefined })),
-      groundZ: state.settings.groundZ, free: freeParams(), farD: state.settings.farD, heights: !!state.settings.heights });
+      groundZ: state.settings.groundZ, free: freeParams(), farD: state.settings.farD, heights: !!state.settings.heights, rig: rigFree() });
     return applyCalResult(res);
   }, () => calibrateOnce());
 }
@@ -2809,21 +2809,50 @@ const progress = {
   busy(on) { for (const b of ['btn-autoalign', 'btn-autocal', 'btn-autolines', 'btn-autopoints', 'btn-undo-cal']) $(b).disabled = on; },
   end() { $('auto-progress').hidden = true; this.busy(false); },
 };
-const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).checked]));
+const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $('opt-cams').checked && $(`opt-${k}`).checked])); // "Perturb rig" off: the cameras stay
 // one solver run; applies the result to the cameras
 function calibrateOnce() {
   // the line's frame pose (that camera's own pose when the frame has per-camera poses)
   const frameOf = (l) => { const k = frameIdx(l), f = state.frames[k]; return k < 0 ? undefined : f.implicit ? null : f.cams?.[l.camera] || f; };
   clearTimeout(heightsTimer); refreshHeights(); // heights at the cameras' current poses
-  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD, heights: new Map([...heights].map(([k, v]) => [k, v.h])) });
+  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD, heights: new Map([...heights].map(([k, v]) => [k, v.h])),
+    rig: rigFree() ? { frames: state.frames, indexOf: frameIdx } : null });
   return applyCalResult(res);
 }
 function applyCalResult(res) {
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
   for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
+  // "Change rig positions": the whole rig of a frame shifted and turned about its own position
+  let moved = false;
+  for (const [k, m] of res.frameMoves || []) {
+    const f = state.frames[k], pivot = f.t, yaw = (m.yaw * Math.PI) / 180;
+    if (Math.hypot(m.x, m.y) < 1e-6 && Math.abs(m.yaw) < 1e-5) continue;
+    for (const p of Object.values(f.cams || {})) Object.assign(p, movePose(p, pivot, m.x, m.y, yaw));
+    Object.assign(f, movePose(f, pivot, m.x, m.y, yaw));
+    f.moved = moved = true;
+  }
+  if (moved) applyFrame();
   onCameraMoved();
   return res;
+}
+// "Change rig positions": may the fit move the whole rig in each frame? (sequences only)
+const rigFree = () => $('opt-frames').checked && multiFrame();
+// the cameras' nudges, with the frames' rig poses, to go back to
+function snapNudges() {
+  const s = state.cams.map((c) => ({ ...c.cam.nudge }));
+  s.frames = state.frames.map((f) => (f.implicit ? null : { R: f.R.slice(), t: f.t.slice(), moved: !!f.moved, cams: Object.fromEntries(Object.entries(f.cams || {}).map(([n, p]) => [n, { R: p.R.slice(), t: p.t.slice() }])) }));
+  return s;
+}
+function restoreFrames(fr) {
+  if (!fr) return;
+  state.frames.forEach((f, k) => {
+    const o = fr[k];
+    if (!o) return;
+    f.R = o.R.slice(); f.t = o.t.slice(); f.moved = o.moved;
+    for (const [n, p] of Object.entries(o.cams)) if (f.cams?.[n]) Object.assign(f.cams[n], { R: p.R.slice(), t: p.t.slice() });
+  });
+  applyFrame();
 }
 function calibrationErr(res) {
   return esc(res.message) + (res.unconnected?.length ? `<br>Not linked to a locked camera: ${res.unconnected.map(esc).join(', ')}` : '');
@@ -2836,6 +2865,16 @@ function changesSince(snapshot) {
       .map((k) => `${k} ${n[k] - o[k] >= 0 ? '+' : '−'}${Math.abs(n[k] - o[k]).toFixed(k.length > 1 ? 2 : 3)}${k.length > 1 ? '°' : ' m'}`);
     if (d.length) out.push(`<b>${esc(c.cam.name)}</b>: ${d.join(', ')}`);
   });
+  if (snapshot.frames) {
+    const fr = [];
+    state.frames.forEach((f, k) => {
+      const o = snapshot.frames[k];
+      if (!o || f.implicit) return;
+      const sh = Math.hypot(f.t[0] - o.t[0], f.t[1] - o.t[1]), yaw = (Math.atan2(f.R[3], f.R[0]) - Math.atan2(o.R[3], o.R[0])) * 180 / Math.PI;
+      if (sh > 5e-4 || Math.abs(yaw) > 5e-3) fr.push(`${esc(f.name)}: ${(sh * 100).toFixed(1)} cm, ${yaw >= 0 ? '+' : '−'}${Math.abs(yaw).toFixed(2)}°`);
+    });
+    if (fr.length) out.push(`<b>Rig moved in ${fr.length} frame${fr.length === 1 ? '' : 's'}</b> (shift, heading): ${fr.join(' · ')}`);
+  }
   return out.join('<br>') || 'No change needed.';
 }
 const unlinkedNote = (res) => (res.unconnected.length ? `<br><span class="warn">Not linked to a locked camera, left as is: ${res.unconnected.map(esc).join(', ')}</span>` : '');
@@ -2843,7 +2882,7 @@ const unlinkedNote = (res) => (res.unconnected.length ? `<br><span class="warn">
 let calUndo = null;
 async function runAutoCalibrate() {
   track('auto_calibrate');
-  const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
+  const snapshot = snapNudges();
   $('btn-autocal').disabled = true;
   let res;
   try { res = await calibrateOnceAsync(); } finally { $('btn-autocal').disabled = false; }
@@ -2868,8 +2907,10 @@ async function autoAlign() {
 async function autoAlignRun() {
   track('auto_align');
   if (usableSlots().length < 2) return autoMsg('Need at least two cameras (or frames) with images.', 'err');
-  if (!state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
-  const snapshot = state.cams.map((c) => ({ ...c.cam.nudge }));
+  const fp = freeParams(), camsFree = PARAMS.some((k) => fp[k]);
+  if (!camsFree && !rigFree()) return autoMsg('Nothing may change: tick "Perturb rig" or "Change rig positions" in step 1.', 'err');
+  if (camsFree && !state.cams.some((c) => c.locked)) return autoMsg('Lock at least one camera you trust in step 1: the others are moved to match it.', 'err');
+  const snapshot = snapNudges();
   const t0 = performance.now();
   const tol0 = state.settings.matchTol;
   const tols = [tol0, tol0 / 2, Math.max(0.08, tol0 / 4)];
@@ -2879,7 +2920,7 @@ async function autoAlignRun() {
   $('auto-msg').textContent = '';
   progress.start('Auto-align is running…', ['Compare the road texture between cameras', ...roundLabels(false)]);
   const lineRounds = async (base) => {
-    const held = new Set(), start = state.cams.map((c) => ({ ...c.cam.nudge }));
+    const held = new Set(), start = snapNudges();
     let res, r, rounds = 0;
     try {
       for (let i = 0; i < tols.length; i++) {
@@ -2888,7 +2929,7 @@ async function autoAlignRun() {
         if (state.settings.alignPoints) { await progress.at(base + i, `${r.groups} lines paired; matching ground points…`, 0.5); r.points = (await proposePointsAsync(tols[i])).groups; }
         await progress.at(base + i, `${r.groups} lines${r.points != null ? ` and ${r.points} points` : ''} paired; moving the cameras…`, 0.7);
         if (r.groups === 0 && !r.points) break;
-        if (!state.cams.some((c) => !c.locked && c.visible)) break;
+        if (!rigFree() && !state.cams.some((c) => !c.locked && c.visible)) break;
         const ri = await calibrateOnceAsync();
         if (!ri.ok) { if (!res) res = ri; break; }
         res = ri; rounds = i + 1;
@@ -2907,13 +2948,12 @@ async function autoAlignRun() {
     } finally {
       for (const k of held) state.cams[k].locked = false;
     }
-    return { res, r, rounds, held, lines: state.lines, nudges: state.cams.map((c) => ({ ...c.cam.nudge })) };
+    return { res, r, rounds, held, lines: state.lines, nudges: snapNudges() };
   };
-  const restore = (nudges) => { state.cams.forEach((c, i) => { c.cam.nudge = { ...nudges[i] }; applyNudge(c.cam); }); onCameraMoved(); };
+  const restore = (nudges) => { state.cams.forEach((c, i) => { c.cam.nudge = { ...nudges[i] }; }); restoreFrames(nudges.frames); state.cams.forEach((c) => applyNudge(c.cam)); onCameraMoved(); };
   // The dense step first (js/direct.js): each free camera's ground against the others'. It
   // reaches degrees where line pairing reaches tenths, but repeating paint can fool it, so the
   // line rounds run from both starts and the one that ends with more line pairs wins.
-  const fp = freeParams();
   let denseStart = null;
   if (fp.yaw || fp.pitch || fp.roll) {
     const todo = state.cams.map((c, k) => k).filter((k) => !state.cams[k].locked && state.cams[k].visible);
@@ -2928,7 +2968,7 @@ async function autoAlignRun() {
         denseStart = true;
       }
     }
-    if (denseStart) { onCameraMoved(); denseStart = state.cams.map((c) => ({ ...c.cam.nudge })); }
+    if (denseStart) { onCameraMoved(); denseStart = snapNudges(); }
     progress.note(0, denseStart ? 'cameras turned to match' : 'no clear match, cameras left as they are');
   } else progress.steps[0].state = 'skip', progress.note(0, 'skipped: no rotation may change');
   const ok = (o) => !!(o.res && o.res.ok);
@@ -2956,7 +2996,7 @@ async function autoAlignRun() {
     calUndo = snapshot; renderCamList(); $('btn-undo-cal').hidden = false;
     return autoMsg(`Auto-aligned on the ground texture only (${((performance.now() - t0) / 1000).toFixed(1)} s): no usable line pairs were found.<br>${changesSince(snapshot)}`, 'ok');
   }
-  const moved = state.cams.some((c, i) => PARAMS.some((q) => Math.abs(c.cam.nudge[q] - snapshot[i][q]) > 1e-9));
+  const moved = state.cams.some((c, i) => PARAMS.some((q) => Math.abs(c.cam.nudge[q] - snapshot[i][q]) > 1e-9)) || state.frames.some((f, k) => snapshot.frames[k] && f.t.some((v, q) => v !== snapshot.frames[k].t[q]));
   if (held.size && !moved) {
     renderCamList();
     return autoMsg(`Nothing moved: the lines found would have turned ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Mark a few lines by hand in the Lines tab and use Auto-calibrate.`, 'err');
@@ -2971,12 +3011,15 @@ async function autoAlignRun() {
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
-  state.cams.forEach((c, i) => { if (calUndo[i]) { c.cam.nudge = calUndo[i]; applyNudge(c.cam); } });
+  state.cams.forEach((c, i) => { if (calUndo[i]) c.cam.nudge = calUndo[i]; });
+  restoreFrames(calUndo.frames);
+  state.cams.forEach((c) => applyNudge(c.cam));
   calUndo = null;
   $('btn-undo-cal').hidden = true;
   onCameraMoved(); renderCamList();
   autoMsg('Auto-calibration undone.');
 }
+$('opt-cams').addEventListener('change', (e) => $('opt-cam-params').classList.toggle('off', !e.target.checked));
 $('btn-autolines').addEventListener('click', autoProposeLines);
 $('btn-clear-auto').addEventListener('click', clearAutoLines);
 $('btn-findlines').addEventListener('click', autoProposeLines);
@@ -3825,7 +3868,18 @@ function download(name, obj) {
 
 function currentCalibration() {
   if (!state.calibRootText) return null;
-  return correctedCalibration(state.calibRootText, state.cams.map((c) => c.cam));
+  const root = correctedCalibration(state.calibRootText, state.cams.map((c) => c.cam));
+  // frames whose rig "Change rig positions" moved: their pose as position + quaternion
+  const raw = rawFrameList(root), origin = state.frames.origin;
+  if (origin) state.frames.forEach((f, k) => {
+    const rf = raw[k];
+    if (!f.moved || !rf) return;
+    for (const key of ['odometry', 'T_world_rig', 'T_world_vehicle', 'vehicle_pose', 'rig_pose']) delete rf[key];
+    rf.pose = rigPoseOut(f, origin);
+    const cp = rf.camera_poses ?? rf.poses;
+    if (cp) for (const n of Object.keys(cp)) if (f.cams?.[n]) cp[n] = rigPoseOut(f.cams[n], origin);
+  });
+  return root;
 }
 function downloadCalibration() {
   track('download_calibration');

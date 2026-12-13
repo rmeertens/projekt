@@ -4,8 +4,9 @@
 import { nudgedPose, unprojectCam, poseInFrame, groundFor, rayToGround, pairScale } from './camera.js';
 
 export const PARAMS = ['yaw', 'pitch', 'roll', 'x', 'y', 'z'];
-const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2 }; // prior scale (deg / m)
-const STEP = { yaw: 1e-3, pitch: 1e-3, roll: 1e-3, x: 1e-4, y: 1e-4, z: 1e-4 };
+const SIGMA = { yaw: 2, pitch: 2, roll: 2, x: 0.2, y: 0.2, z: 0.2, fx: 0.1, fy: 0.1, fyaw: 0.5 }; // prior scale (deg / m)
+const STEP = { yaw: 1e-3, pitch: 1e-3, roll: 1e-3, x: 1e-4, y: 1e-4, z: 1e-4, fx: 1e-4, fy: 1e-4, fyaw: 1e-3 };
+const FRAME_KEYS = ['fx', 'fy', 'fyaw']; // a frame's rig pose: shift (m) and heading (deg) about the world's up axis
 const PRIOR_W = 0.01; // a parameter one sigma away costs as much as 1 cm of misalignment
 
 // ray (camera frame) -> the ground z(x, y) of its frame (see groundFor in camera.js), as (x, y)
@@ -44,6 +45,15 @@ function solve(A, b) {
   return x;
 }
 
+// a rig pose { R, t } shifted by (dx, dy) and turned by yaw (rad) about the world's up axis through pivot
+export function movePose(F, pivot, dx, dy, yaw) {
+  const c = Math.cos(yaw), s = Math.sin(yaw), R = F.R, d = [F.t[0] - pivot[0], F.t[1] - pivot[1]];
+  return {
+    R: [c * R[0] - s * R[3], c * R[1] - s * R[4], c * R[2] - s * R[5], s * R[0] + c * R[3], s * R[1] + c * R[4], s * R[2] + c * R[5], R[6], R[7], R[8]],
+    t: [pivot[0] + c * d[0] - s * d[1] + dx, pivot[1] + s * d[0] + c * d[1] + dy, F.t[2]],
+  };
+}
+
 /**
  * cams:  [{ cam, locked }]  (cam has baseR, baseC, nudge, intrinsics)
  * lines: [{ camera, label, a:[u,v], b:[u,v], frame?, pt? }]  (pt: a ground point, a = b)
@@ -51,13 +61,16 @@ function solve(A, b) {
  * frameOf: line -> rig->world pose {R, t} of the line's frame (sequences), or null
  *          (a line whose frame is unknown is skipped: return undefined)
  * heights: Map(label -> metres above the ground) from estimateHeights, or null
- * returns { ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
+ * rig: { frames: [{ R, t }], indexOf: line -> frame index } to also fit where the rig is in every frame
+ *      (shift in x, y and heading about its own position; the first frame with lines stays), or null.
+ *      free may then be empty: the cameras keep their place on the rig and no camera needs a lock.
+ * returns { …, frameMoves: Map(frame index -> { x, y, yaw }) with rig, ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
  */
 // farD: distance (m) at which a point's residual counts half (its tolerance doubles; see
 // rangeScale in camera.js), so far lines act as softer priors; 0 = every point the same
-export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null, farD = 0, heights = null }) {
+export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null, farD = 0, heights = null, rig = null }) {
   const freeKeys = PARAMS.filter((k) => free[k]);
-  if (!freeKeys.length) return { ok: false, message: 'Select at least one parameter to optimise.' };
+  if (!freeKeys.length && !rig) return { ok: false, message: 'Select at least one parameter to optimise.' };
   const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
   // observations: rays are independent of the extrinsics, so compute them once
   const obs = [];
@@ -68,7 +81,7 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = l.pt ? ra : unprojectCam(cams[i].cam, l.b[0], l.b[1]);
     if (ra && rb) {
       const z0 = groundFor(F, groundZ).z, h = heights?.get(l.label) || 0;
-      obs.push({ cam: i, label: l.label, ra, rb, F, gz: h ? (x, y) => z0(x, y) + h : z0, pt: !!l.pt }); // the frame's ground (see camera.js), raised to the label's height
+      obs.push({ cam: i, label: l.label, ra, rb, F, k: rig && F ? rig.indexOf(l) : -1, gz: h ? (x, y) => z0(x, y) + h : z0, pt: !!l.pt }); // the frame's ground (see camera.js), raised to the label's height
     }
   }
   const byLabel = new Map();
@@ -78,25 +91,39 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     for (let p = 0; p < list.length; p++) for (let q = p + 1; q < list.length; q++) {
       const A = list[p], B = list[q];
       if (A.cam === B.cam && A.F === B.F) continue; // the same camera in two frames is a valid pair
-      if (cams[A.cam].locked && cams[B.cam].locked) continue;
+      if ((!freeKeys.length || (cams[A.cam].locked && cams[B.cam].locked)) && (!rig || A.k === B.k)) continue;
       pairs.push([A, B]);
     }
   }
-  if (!cams.some((c) => c.locked)) return { ok: false, message: 'Lock at least one camera you trust (🔒) to act as the reference.' };
+  if (freeKeys.length && !cams.some((c) => c.locked)) return { ok: false, message: 'Lock at least one camera you trust (🔒) to act as the reference.' };
   // which unlocked cameras are connected (through lines) to a locked one?
   const adj = cams.map(() => new Set());
   for (const list of byLabel.values()) for (const A of list) for (const B of list) if (A.cam !== B.cam) adj[A.cam].add(B.cam);
   const reach = new Set(cams.map((c, i) => (c.locked ? i : -1)).filter((i) => i >= 0));
   const stack = [...reach];
   while (stack.length) { const i = stack.pop(); for (const j of adj[i]) if (!reach.has(j)) { reach.add(j); stack.push(j); } }
-  const movable = cams.map((c, i) => i).filter((i) => !cams[i].locked && reach.has(i));
-  const unconnected = cams.map((c, i) => i).filter((i) => !cams[i].locked && !reach.has(i)).map((i) => cams[i].cam.name);
-  if (!movable.length) return { ok: false, message: 'No unlocked camera shares a line label with a locked camera.', unconnected };
+  const movable = freeKeys.length ? cams.map((c, i) => i).filter((i) => !cams[i].locked && reach.has(i)) : [];
+  const unconnected = freeKeys.length ? cams.map((c, i) => i).filter((i) => !cams[i].locked && !reach.has(i)).map((i) => cams[i].cam.name) : [];
+  // frames whose rig pose is fitted: those with a pair to another frame, except the first
+  const fset = new Set();
+  if (rig) for (const [A, B] of pairs) if (A.k !== B.k) { if (A.k >= 0) fset.add(A.k); if (B.k >= 0) fset.add(B.k); }
+  const fmov = [...fset].sort((a, b) => a - b).slice(1);
+  if (!movable.length && !fmov.length) return rig ? { ok: false, message: freeKeys.length ? 'No unlocked camera shares a line label with a locked camera, and no label is seen in two frames.' : 'No line or point label is seen in two frames.', unconnected } :
+  { ok: false, message: 'No unlocked camera shares a line label with a locked camera.', unconnected };
 
   // parameter vector
   const slots = [];
   for (const i of movable) for (const k of freeKeys) slots.push({ i, k });
-  const x0 = slots.map(({ i, k }) => cams[i].cam.nudge[k]);
+  for (const f of fmov) for (const k of FRAME_KEYS) slots.push({ f, k });
+  const x0 = slots.map(({ i, k }) => (i == null ? 0 : cams[i].cam.nudge[k]));
+  const fslot = new Map(fmov.map((f) => [f, slots.findIndex((s) => s.f === f)]));
+  // the pose o.F after its frame's rig moved by (fx, fy, fyaw)
+  const movedFrame = (o, x) => {
+    const j = fslot.get(o.k);
+    if (j == null) return o.F;
+    const [dx, dy, yaw] = [x[j], x[j + 1], (x[j + 2] * Math.PI) / 180];
+    return movePose(o.F, rig.frames[o.k].t, dx, dy, yaw);
+  };
   const poseCache = new Map();
   // pose of camera i on the rig
   const rigPose = (i, x) => {
@@ -117,7 +144,7 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
       if (!o.F) return P.get(o.cam);
       let m = W.get(o.F);
       if (!m) W.set(o.F, (m = new Map()));
-      if (!m.has(o.cam)) { const p = P.get(o.cam); m.set(o.cam, poseInFrame(p.R, p.C, o.F)); }
+      if (!m.has(o.cam)) { const p = P.get(o.cam); m.set(o.cam, poseInFrame(p.R, p.C, movedFrame(o, x))); }
       return m.get(o.cam);
     };
     const r = [];
@@ -136,7 +163,13 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     return r;
   };
   const nData = pairs.reduce((s, [A, B]) => s + (A.pt && B.pt ? 2 : A.pt || B.pt ? 1 : 4), 0);
-  const priorRes = (x) => slots.map(({ k }, j) => (PRIOR_W * (x[j] - x0[j])) / SIGMA[k]);
+  // A frame's rig is held to its odometry as firmly as it has data: moving it one sigma costs as
+  // much as 1 cm on every residual it is in, so a direction the lines leave open (sliding along
+  // lane lines) stays put.
+  const fcount = new Map();
+  for (const [A, B] of pairs) if (A.k !== B.k) for (const o of [A, B]) fcount.set(o.k, (fcount.get(o.k) || 0) + (A.pt && B.pt ? 2 : A.pt || B.pt ? 1 : 4));
+  const pw = slots.map(({ f }) => (f == null ? PRIOR_W : PRIOR_W * Math.sqrt(fcount.get(f) || 1)));
+  const priorRes = (x) => slots.map(({ k }, j) => (pw[j] * (x[j] - x0[j])) / SIGMA[k]);
   const robustW = (r) => r.map((v) => (Math.abs(v) <= huber ? 1 : huber / Math.abs(v)));
   const cost = (r, w) => r.reduce((s, v, i) => s + w[i] * v * v, 0);
   const rms = (r) => Math.sqrt(r.reduce((s, v) => s + v * v, 0) / Math.max(1, r.length));
@@ -191,8 +224,8 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     slots.forEach((s, j) => { if (s.i === i) n[s.k] = Math.round(x[j] * 1e6) / 1e6; });
     nudges.set(i, n);
   }
-  // per-camera residual after optimisation
-  return { ok: true, nudges, before, after: rms(residuals(x, true)), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
+  const frameMoves = new Map(fmov.map((f) => { const j = fslot.get(f); return [f, { x: x[j], y: x[j + 1], yaw: x[j + 2] }]; }));
+  return { ok: true, nudges, frameMoves, before, after: rms(residuals(x, true)), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
 }
 
 // ---------------------------------------------------------------- heights by triangulation

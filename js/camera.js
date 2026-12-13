@@ -300,7 +300,16 @@ export function parseFrames(list, worldUp = 'z', warnings = []) {
   // express everything in the first frame's rig frame (odometry often has a far-away origin)
   const R0T = M3.T(raw[0].R), t0 = raw[0].t;
   const rel = (p) => ({ R: M3.mul(R0T, p.R), t: M3.mv(R0T, sub(p.t, t0)) });
-  return raw.map((f) => ({ ...f, ...rel(f), cams: Object.fromEntries(Object.entries(f.cams).map(([k, p]) => [k, rel(p)])) }));
+  const out = raw.map((f) => ({ ...f, ...rel(f), cams: Object.fromEntries(Object.entries(f.cams).map(([k, p]) => [k, rel(p)])) }));
+  out.origin = { R: raw[0].R, t: t0, W }; // to write a moved pose back (rigPoseOut)
+  return out;
+}
+
+// a frame pose { R, t } (relative to the first frame) as it is written in a calibration's "pose"
+export function rigPoseOut(p, origin) {
+  const { R: R0, t: t0, W } = origin, WT = M3.T(W);
+  const q = quatFromR(M3.mul(WT, M3.mul(M3.mul(R0, p.R), W))), t = M3.mv(WT, add(M3.mv(R0, p.t), t0));
+  return { position: t.map((v) => rnd(v, 5)), quaternion_wxyz: q.map((v) => rnd(v, 8)) };
 }
 
 // a camera's world pose in a frame (frame = {R, t, cams?} or null for the rig itself);
