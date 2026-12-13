@@ -48,7 +48,7 @@ const state = {
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, groundMode: 'auto', up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, farD: 10, layout: 'split',
-    imgMode: 'raw', rectFov: 160, matchTol: 0.4, alignPoints: false, heights: true, maxPoints: 150, snap: true, fade: 0.5, showDet: false,
+    imgMode: 'raw', rectFov: 160, matchTol: 0.4, alignPoints: false, heights: true, maxPoints: 100, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
   tab: 'preview',
@@ -72,6 +72,7 @@ const DET_FIELDS = [
   { key: 'maxLines', label: 'Max. lines per camera', def: 80, step: 5, min: 1, max: 500, smin: 5, smax: 300, help: 'At most this many lines are kept per camera (strongest first).' },
   { key: 'searchM', label: 'Refine search (± m)', def: 0.08, step: 0.01, min: 0.01, max: 0.5, smin: 0.01, smax: 0.3, help: 'How far across a line the sub-pixel refinement in the original image looks for the edge. Also used when snapping.' },
   { key: 'refine', label: 'Refine in the original image', def: true, help: 'Move detected lines onto the exact edge in the camera image (sub-pixel). Off: keep the raster position.' },
+  { key: 'maxGroups', label: 'Max. paired lines', def: 100, step: 10, min: 10, max: 1000, smin: 10, smax: 400, group: 'match', help: 'Find all lines keeps at most this many lines seen by two or more cameras: the most useful first (painted stripes, long, spread over every pair of cameras, every direction and the area).' },
   { key: 'angTol', label: 'Match angle ≤ (°)', def: 4, step: 0.5, min: 0.5, max: 30, smin: 0.5, smax: 15, group: 'match', help: 'Largest angle between two cameras\' copies of a line to pair them (auto-propose).' },
 ];
 const tabLayout = { preview: 'split', lines: '2d', align: 'split', texture: '2d' }; // 2D/3D layout per tab
@@ -481,6 +482,9 @@ const isActiveSlot = (l) => l.camera === activeEntry()?.cam.name && inCurFrame(l
 // "a, b, c +4 more"
 const shortList = (xs, n = 4) => (xs.length <= n ? xs.join(', ') : `${xs.slice(0, n - 1).join(', ')} +${xs.length - n + 1} more`);
 // "front", or "front@t1" in a sequence
+// lines and points made by Find lines / Find points ('auto 12', 'pt 3'): there are hundreds, so
+// their name tags are drawn only for the selected or hovered one
+const isAutoLabel = (label) => /^(auto|pt) \d+$/.test(label);
 function lineTag(l) { return multiFrame() ? `${l.camera}@${state.frames[frameIdx(l)]?.name ?? l.frame}` : l.camera; }
 // a camera posed in frame k (the camera itself for the current frame)
 function camAt(c, k = state.frame) {
@@ -681,7 +685,7 @@ function drawOverlay(rects, dpr) {
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
       ctx.strokeStyle = c.color; ctx.lineWidth = sel ? 3.5 : other ? 1.4 : pv ? 1.6 : 2.2;
       ctx.beginPath(); ctx.moveTo(...s[0]); ctx.lineTo(...s[1]); ctx.stroke();
-      if (!labelPos[l.label]) labelPos[l.label] = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
+      if (!labelPos[l.label] && (sel || !isAutoLabel(l.label))) labelPos[l.label] = [(s[0][0] + s[1][0]) / 2, (s[0][1] + s[1][1]) / 2];
     }
     if (state.settings.labels) {
       for (const [label, p] of Object.entries(labelPos)) {
@@ -1733,7 +1737,7 @@ function drawImageInner() {
     ctx.strokeStyle = oc.color; ctx.lineWidth = sel ? 2.5 : 1.6;
     polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     ctx.setLineDash([]);
-    if (sel || !ownLabels.has(l.label)) {
+    if (sel || (!ownLabels.has(l.label) && !isAutoLabel(l.label))) {
       const vis = pts.filter(Boolean);
       const s = toScr(vis[Math.floor(vis.length / 2)]);
       tag(ctx, `${l.label} · ${lineTag(l)}`, s[0], s[1] + 14, oc.color, '#000a');
@@ -1784,7 +1788,7 @@ function drawImageInner() {
       ctx.fillStyle = c.color; ctx.fill(); ctx.strokeStyle = '#000'; ctx.lineWidth = 1.5; ctx.stroke();
     }
     const s = toScr(lv.A);
-    tag(ctx, l.label, s[0], s[1] - 14, '#fff', '#000b');
+    if (sel || hov || selLabel || !isAutoLabel(l.label)) tag(ctx, l.label, s[0], s[1] - 14, '#fff', '#000b');
   }
 
   // selection box
@@ -2536,13 +2540,13 @@ function usableSlots() {
   });
   return out;
 }
-function proposeLines(tol) {
+function proposeLines(tol, max = Infinity) {
   const usable = usableSlots();
   const det = state.settings.det;
   // (pairing keeps one distance tolerance at every range: widening it for far segments let wrong
   // pairs in on real data, which then turned weakly constrained cameras)
   const segsPerCam = usable.map(({ c, k }) => detectedSegments(c, k));
-  const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0 });
+  const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0, maxGroups: max, centres: usable.map(({ c, k }) => camAt(c, k).C), camOf: usable.map(({ c }) => state.cams.indexOf(c)) });
   state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
   const g = state.settings.groundZ;
   let k = 1;
@@ -2574,7 +2578,7 @@ async function autoProposeLines() {
   await nextFrame(); await nextFrame();
   const t0 = performance.now();
   let r;
-  try { r = await proposeLinesAsync(state.settings.matchTol); } finally { $('btn-findlines').disabled = false; }
+  try { r = await proposeLinesAsync(state.settings.matchTol, state.settings.det.maxGroups); } finally { $('btn-findlines').disabled = false; }
   autoMsg(`Found ${r.segments} line segments; ${r.groups} of them are seen by two or more cameras and were added as <b>auto 1…${r.groups}</b> (${Math.round(performance.now() - t0)} ms). Check them in the images, delete wrong ones, then auto-calibrate.`, r.groups ? 'ok' : 'err');
   const here = state.lines.filter(isActiveSlot).filter((l) => l.label.startsWith(AUTO_PREFIX)).length;
   status(r.groups
@@ -2590,7 +2594,7 @@ const PT_PREFIX = 'pt ';
 function proposePoints(tol) {
   const usable = usableSlots();
   const rasters = usable.map(({ c, k }) => detection(c, k)?.raster ?? null);
-  const groups = matchGroundPoints(rasters, { tol, maxGroups: state.settings.maxPoints });
+  const groups = matchGroundPoints(rasters, { tol, maxGroups: state.settings.maxPoints, camOf: usable.map(({ c }) => state.cams.indexOf(c)) });
   state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX));
   let n = 1;
   for (const g of groups) {
@@ -2705,18 +2709,19 @@ async function offPage(job, local) {
   }
 }
 // proposeLines / proposePoints / calibrateOnce in the worker
-async function proposeLinesAsync(tol) {
+async function proposeLinesAsync(tol, max = Infinity) {
   return offPage(async () => {
-    const det = state.settings.det;
-    const r = await workerCall({ ...(await workerSlots()), op: 'lines', prefix: AUTO_PREFIX, match: { angTol: det.angTol, distTol: tol, gapTol: 1.0 },
+    const det = state.settings.det, w = await workerSlots();
+    const r = await workerCall({ ...w, op: 'lines', prefix: AUTO_PREFIX, match: { angTol: det.angTol, distTol: tol, gapTol: 1.0, maxGroups: max, camOf: w.slots.map((sl) => state.cams.indexOf(sl.c)) },
       det: { minThr: det.minThr, seg: segOpts(), refine: det.refine, searchM: det.searchM } });
     state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX)).concat(r.lines);
     return { segments: r.segments, groups: r.groups };
-  }, () => proposeLines(tol));
+  }, () => proposeLines(tol, max));
 }
 async function proposePointsAsync(tol) {
   return offPage(async () => {
-    const r = await workerCall({ ...(await workerSlots()), op: 'points', prefix: PT_PREFIX, match: { tol, maxGroups: state.settings.maxPoints } });
+    const w = await workerSlots();
+    const r = await workerCall({ ...w, op: 'points', prefix: PT_PREFIX, match: { tol, maxGroups: state.settings.maxPoints, camOf: w.slots.map((sl) => state.cams.indexOf(sl.c)) } });
     state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX)).concat(r.lines);
     return { groups: r.groups };
   }, () => proposePoints(tol));
@@ -2905,6 +2910,9 @@ async function autoAlignRun() {
     else if (!ok(b)) { out = a; viaDense = true; state.lines = a.lines; restore(denseStart); }
   } else out = await lineRounds(1);
   const { res, r, rounds, held } = out;
+  // the rounds used every pair found; keep the most useful ones to look at (they come most useful first)
+  const keep = state.settings.det.maxGroups;
+  if (r && r.groups > keep) { state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX) || +l.label.slice(AUTO_PREFIX.length) <= keep); r.shown = keep; }
   onLinesChanged(true);
   if (!ok(out) && !viaDense) {
     restore(snapshot); renderCamList();
@@ -2925,7 +2933,7 @@ async function autoAlignRun() {
   const heldNote = held.size ? `<br><b>Not moved:</b> ${[...held].map((k) => esc(state.cams[k].cam.name)).join(', ')}: the lines found would have turned ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_DEG}° or shifted ${held.size === 1 ? 'it' : 'them'} by more than ${ALIGN_MAX_M} m, which comes from wrongly paired lines rather than a real calibration error. Check ${held.size === 1 ? 'its' : 'their'} lines (or mark a few by hand) and use Auto-calibrate.` : '';
   autoMsg(`<b>Done in ${((performance.now() - t0) / 1000).toFixed(0)} s: ${res.pairs} line pairs are now ${(res.after * 100).toFixed(1)} cm apart (RMS).</b><br>`
     + `${changesSince(snapshot)}${unlinkedNote(res)}${heldNote}<br>`
-    + `<span class="how">Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map(cm).join(' → ')} cm); ${r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain.${viaDense ? ' Started from a coarse match of the ground texture between the cameras.' : ''} Look at the result in the Preview tab; ↶ Undo calibration puts the cameras back.</span>`, 'ok');
+    + `<span class="how">Auto-aligned in ${rounds} round${rounds === 1 ? '' : 's'} (pairing distance ${tols.slice(0, Math.max(1, rounds)).map(cm).join(' → ')} cm); ${r.shown ? `the ${r.shown} most useful of ${r.groups}` : r.groups} auto line groups${r.points != null ? ` and ${r.points} ground points` : ''} remain.${viaDense ? ' Started from a coarse match of the ground texture between the cameras.' : ''} Look at the result in the Preview tab; ↶ Undo calibration puts the cameras back.</span>`, 'ok');
 }
 function undoAutoCalibrate() {
   if (!calUndo) return;
@@ -4321,6 +4329,7 @@ window.projekt = {
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
   directFor,
+  centre: (l) => { const c = camByName(l.camera), k = frameIdx(l); return c && k >= 0 ? camAt(c, k).C : null; },
   // test helpers
   linesChanged: () => onLinesChanged(true),
   groundToScreen2d: (pts) => {

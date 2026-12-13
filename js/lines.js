@@ -769,10 +769,35 @@ function relation(s, o) {
   return { angle, dist: perp(pm), gap, samePol };
 }
 
-// segsPerCam: array (per camera index) of segments {a, b, len}. Returns groups: Map camIdx -> seg
-export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 1.0, ratio = 0.6 } = {}) {
+// An upright edge (a pole, a wall corner, the side of a car) lands on the ground as a ray pointing
+// straight away from the spot under the camera. Cameras standing at one place (a surround rig in
+// one frame) see it on the same ray, and from a little further (the next frame) on a ray that is
+// only slightly turned, so it would be paired like paint although it is not on the road.
+// True when every copy in the group is such a ray of its own camera, unless they prove to be one
+// line on the ground: a copy that also points at another camera standing at least `base` away
+// (a line the vehicle drives along does; an upright edge does so only when dead ahead).
+export function uprightGroup(group, centres, { deg = 2.5, base = 1 } = {}) {
+  const sin = Math.sin((deg * Math.PI) / 180), M = [...group];
+  const aims = (s, C) => { // does the line of s pass through the spot under C?
+    const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], mx = (s.a[0] + s.b[0]) / 2 - C[0], my = (s.a[1] + s.b[1]) / 2 - C[1];
+    return Math.abs(mx * dy - my * dx) <= sin * Math.hypot(dx, dy) * Math.hypot(mx, my);
+  };
+  for (const [c, s] of M) if (!centres[c] || !aims(s, centres[c])) return false;
+  for (const [c, s] of M) for (const [d] of M) {
+    const A = centres[c], B = centres[d];
+    if (d !== c && Math.hypot(A[0] - B[0], A[1] - B[1]) >= base && aims(s, B)) return false;
+  }
+  return true;
+}
+
+// segsPerCam: array (per camera index) of segments {a, b, len}. Returns groups: Map camIdx -> seg.
+// centres (optional): per camera index its position [x, y, …]; groups that are an upright edge
+// rather than paint (uprightGroup) are then left out. The groups come most useful first (rankGroups),
+// at most maxGroups of them.
+export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 1.0, ratio = 0.6, centres = null, camOf = null, maxGroups = Infinity } = {}) {
   const all = [];
   segsPerCam.forEach((segs, c) => segs.forEach((s) => all.push({ ...s, cam: c, used: false })));
+  for (let c = 0; c < segsPerCam.length; c++) { const mine = all.filter((s) => s.cam === c); if (mine.length && mine[0].n) for (const s of paintStripes(mine)) s.painted = true; }
   all.sort((p, q) => q.len - p.len);
   // Spatial index: per camera a ground grid of the segments' bounding boxes. A segment that can
   // pair with s (angle, distance and gap within tolerance) has its box within `pad` of s's box:
@@ -816,5 +841,44 @@ export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 
     }
     if (g.size >= 2) { for (const o of g.values()) o.used = true; groups.push(g); }
   }
-  return groups;
+  return rankGroups(centres ? groups.filter((g) => !uprightGroup(g, centres)) : groups, camOf).slice(0, maxGroups);
+}
+
+// Most useful groups first, picked one at a time, each time the one that adds most. A group counts
+// for every pair of different cameras it links (that ties the cameras to each other; camOf: camera
+// of each index, so frames of one camera are told apart from other cameras) and a little for
+// linking one camera to itself in another frame. Each link counts less the more lines of about
+// that direction the pair already has, and the group counts less the more lines of that direction
+// were taken around it (3 m cells): every overlap gets lines in every direction it has, spread
+// over its area. Edges of painted stripes (`painted`) and long lines count more than lone
+// edges (shadows, kerbs, patches) and short ones.
+export function rankGroups(groups, camOf = null, { cellM = 3 } = {}) {
+  const cam = (c) => (camOf ? camOf[c] : c);
+  const items = groups.map((g) => {
+    const M = [...g], s0 = M[0][1];
+    const cams = [...new Set(M.map(([c]) => cam(c)))].sort((a, b) => a - b), links = [];
+    const ang = Math.atan2(s0.b[1] - s0.a[1], s0.b[0] - s0.a[0]), dir = Math.floor((((ang / Math.PI) % 1) + 1) % 1 * 4);
+    for (let i = 0; i < cams.length; i++) for (let j = i + 1; j < cams.length; j++) links.push([`${cams[i]}|${cams[j]}|${dir}`, 1]);
+    for (const c of cams) if (M.filter(([d]) => cam(d) === c).length > 1) links.push([`${c}|${c}|${dir}`, 0.25]);
+    const painted = M.filter(([, s]) => s.painted).length / M.length;
+    const len = M.reduce((t, [, s]) => t + Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]), 0) / M.length;
+    return { g, links, q: (0.4 + 0.6 * painted) * (0.4 + 0.6 * Math.min(1, len / 3)),
+      cell: `${Math.floor((s0.a[0] + s0.b[0]) / 2 / cellM)},${Math.floor((s0.a[1] + s0.b[1]) / 2 / cellM)},${dir}`, taken: false };
+  });
+  const nLink = new Map(), nCell = new Map(), out = [];
+  for (;;) {
+    let best = null, bv = -1;
+    for (const it of items) {
+      if (it.taken) continue;
+      let v = 0;
+      for (const [k, w] of it.links) v += w / (1 + (nLink.get(k) || 0));
+      v *= it.q / (1 + (nCell.get(it.cell) || 0));
+      if (v > bv) { bv = v; best = it; } // ties: the earlier (longer) group
+    }
+    if (!best) break;
+    best.taken = true; out.push(best.g);
+    for (const [k] of best.links) nLink.set(k, (nLink.get(k) || 0) + 1);
+    nCell.set(best.cell, (nCell.get(best.cell) || 0) + 1);
+  }
+  return out;
 }

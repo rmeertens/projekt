@@ -105,8 +105,10 @@ function refineMatch(pa, rb, X, Y, rad, step, reach) {
  * rasters: per node (a camera in a frame) its ground raster, or null.
  * Returns groups of the same ground point in two or more nodes: [{ pts: [[node, x, y], …], ncc }],
  * best first. tol: how far apart (m) the copies may be with the current calibration.
+ * camOf (optional): per node its camera's index; the maxGroups kept are then chosen to cover every
+ * pair of cameras and the area (see spread) instead of the biggest groups first.
  */
-export function matchGroundPoints(rasters, { tol = 0.4, minNcc = 0.8, margin = 0.05, patchM = 0.3, maxGroups = 150, minAgree = 3, agree = 0.08, maxTurn = 0.05, corners = {} } = {}) {
+export function matchGroundPoints(rasters, { tol = 0.4, minNcc = 0.8, margin = 0.05, patchM = 0.3, maxGroups = 150, minAgree = 3, agree = 0.08, maxTurn = 0.05, corners = {}, camOf = null, spreadM = 2 } = {}) {
   const nodes = rasters.map((r) => {
     if (!r) return null;
     const step = r.cell, rad = Math.max(3, Math.round(patchM / step));
@@ -193,8 +195,41 @@ export function matchGroundPoints(rasters, { tol = 0.4, minNcc = 0.8, margin = 0
       if (!f || f.ncc < minNcc) { bad = true; break; }
       pts.push([m.n, f.x, f.y]); score += f.ncc;
     }
-    if (!bad) groups.push({ pts, ncc: score / (pts.length - 1) });
+    if (!bad) groups.push({ pts, ncc: score / (pts.length - 1), s: anc.c.s });
   }
   groups.sort((a, b) => b.pts.length - a.pts.length || b.ncc - a.ncc);
-  return groups.slice(0, maxGroups);
+  return camOf ? spread(groups, maxGroups, camOf, spreadM) : groups.slice(0, maxGroups);
+}
+
+// The maxGroups most useful groups rather than the biggest: picked one at a time, each time the
+// one that adds most. A group counts for every pair of different cameras it links (that is what
+// ties cameras to each other) and a little for linking one camera to itself in another frame;
+// each of those counts less the more points that pair already has, and the whole group counts
+// less the more points were already taken around it (cells of spreadM). So every overlap gets
+// points, spread over its area, instead of one textured patch taking them all. Strong corners
+// (paint corners, dash ends) count up to 2.5 times the faintest ones (road texture).
+function spread(groups, max, camOf, cellM) {
+  const byS = [...groups].sort((a, b) => a.s - b.s); // weakest corner first
+  const items = groups.map((g) => {
+    const cams = [...new Set(g.pts.map((p) => camOf[p[0]]))].sort((a, b) => a - b), pairs = [];
+    for (let i = 0; i < cams.length; i++) for (let j = i + 1; j < cams.length; j++) pairs.push(`${cams[i]}|${cams[j]}`);
+    const same = cams.filter((c) => g.pts.filter((p) => camOf[p[0]] === c).length > 1).map((c) => `${c}|${c}`);
+    return { g, pairs, same, q: 0.4 + 0.6 * (byS.indexOf(g) / Math.max(1, groups.length - 1)), cell: `${Math.floor(g.pts[0][1] / cellM)},${Math.floor(g.pts[0][2] / cellM)}`, taken: false };
+  });
+  const nPair = new Map(), nCell = new Map(), out = [];
+  const gain = (it) => {
+    let v = 0;
+    for (const k of it.pairs) v += 1 / (1 + (nPair.get(k) || 0));
+    for (const k of it.same) v += 0.25 / (1 + (nPair.get(k) || 0));
+    return v * it.q / (1 + (nCell.get(it.cell) || 0));
+  };
+  while (out.length < max) {
+    let best = null, bv = 0;
+    for (const it of items) { if (it.taken) continue; const v = gain(it); if (v > bv) { bv = v; best = it; } } // ties: the earlier (bigger, better matching) group
+    if (!best) break;
+    best.taken = true; out.push(best.g);
+    for (const k of [...best.pairs, ...best.same]) nPair.set(k, (nPair.get(k) || 0) + 1);
+    nCell.set(best.cell, (nCell.get(best.cell) || 0) + 1);
+  }
+  return out;
 }
