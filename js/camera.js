@@ -602,7 +602,7 @@ export function pathZ(P, x, y) {
   for (let i = 0; i + 1 < P.length; i++) {
     const a = P[i], b = P[i + 1], dx = b[0] - a[0], dy = b[1] - a[1], L2 = dx * dx + dy * dy;
     const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / L2));
-    const d = Math.hypot(a[0] + dx * t - x, a[1] + dy * t - y);
+    const ex = a[0] + dx * t - x, ey = a[1] + dy * t - y, d = ex * ex + ey * ey; // (squared: Math.hypot is slow)
     if (d < best - 1e-9) { best = d; z = (1 - t) * plZ(a, x, y) + t * plZ(b, x, y); }
   }
   return z;

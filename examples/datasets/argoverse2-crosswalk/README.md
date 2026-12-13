@@ -1,6 +1,6 @@
 # Argoverse 2 · crosswalk (Washington, D.C.)
 
-Seven ring cameras, four frames from the **Argoverse 2 Sensor Dataset**, validation log `1f434d15-8745-3fba-9c3e-ccb026688397`, 5 / 7.5 / 9.5 / 11 s after the start: the car waits at a crosswalk, then drives over it.
+Seven ring cameras, ten frames from the **Argoverse 2 Sensor Dataset**, validation log `1f434d15-8745-3fba-9c3e-ccb026688397`, one per second from 4.5 to 13.5 s after the start: the car waits at a crosswalk, then drives over it.
 
 - Images downscaled to half size (1024×775; the front centre camera is portrait, 775×1024). The calibration keeps the full-resolution intrinsics. The released images are already distortion-free, so the calibration has no distortion: the k1, k2, k3 in `intrinsics.feather` are not applied (the official av2 API projects with K alone too, and straight edges in these images are straightest without them).
 - Extrinsics: `egovehicle_SE3_sensor` (camera → ego vehicle, origin at the rear axle).

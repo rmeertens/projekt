@@ -1,6 +1,6 @@
 {
  "world_up": "z",
- "ground_height": 0.053,
+ "ground_height": -0.006,
  "cameras": [
   {
    "name": "front",
@@ -294,6 +294,216 @@
  "frames": [
   {
    "name": "t0",
+   "time": 1533151604.547893,
+   "pose": {
+    "position": [
+     607.4541,
+     1643.2149,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.962751834,
+     0.007396823,
+     0.006156541,
+     -0.270215267
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      607.1937,
+      1643.3741,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.963001613,
+      0.007293923,
+      0.006373271,
+      -0.269321507
+     ]
+    },
+    "front_left": {
+     "position": [
+      607.1389,
+      1643.4074,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.963066741,
+      0.00727525,
+      0.006463268,
+      -0.269086882
+     ]
+    },
+    "front_right": {
+     "position": [
+      607.2523,
+      1643.3383,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.962937129,
+      0.007313598,
+      0.006277797,
+      -0.26955368
+     ]
+    },
+    "back": {
+     "position": [
+      607.3777,
+      1643.2615,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.96282256,
+      0.007340934,
+      0.006117391,
+      -0.269965565
+     ]
+    },
+    "back_left": {
+     "position": [
+      607.4499,
+      1643.2171,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.962740397,
+      0.007394242,
+      0.006152889,
+      -0.270256165
+     ]
+    },
+    "back_right": {
+     "position": [
+      607.3082,
+      1643.304,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.962886356,
+      0.007311084,
+      0.006167488,
+      -0.269737607
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t0/front.jpg",
+    "front_left": "images/t0/front_left.jpg",
+    "front_right": "images/t0/front_right.jpg",
+    "back": "images/t0/back.jpg",
+    "back_left": "images/t0/back_left.jpg",
+    "back_right": "images/t0/back_right.jpg"
+   }
+  },
+  {
+   "name": "t1",
+   "time": 1533151605.047769,
+   "pose": {
+    "position": [
+     610.9797,
+     1640.9794,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.958612657,
+     0.008865586,
+     0.01359188,
+     -0.284250658
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      610.7307,
+      1641.1426,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.958973207,
+      0.008681511,
+      0.013608059,
+      -0.283036819
+     ]
+    },
+    "front_left": {
+     "position": [
+      610.6772,
+      1641.1777,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.959058892,
+      0.008642101,
+      0.013651107,
+      -0.282745473
+     ]
+    },
+    "front_right": {
+     "position": [
+      610.7877,
+      1641.1053,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.958884785,
+      0.008723215,
+      0.013562392,
+      -0.283337143
+     ]
+    },
+    "back": {
+     "position": [
+      610.9077,
+      1641.0265,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.958714792,
+      0.008817951,
+      0.013559984,
+      -0.283908997
+     ]
+    },
+    "back_left": {
+     "position": [
+      610.9766,
+      1640.9814,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.958623454,
+      0.0088637,
+      0.013590832,
+      -0.284214351
+     ]
+    },
+    "back_right": {
+     "position": [
+      610.8413,
+      1641.0701,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.958808894,
+      0.008765306,
+      0.013559005,
+      -0.283592714
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t1/front.jpg",
+    "front_left": "images/t1/front_left.jpg",
+    "front_right": "images/t1/front_right.jpg",
+    "back": "images/t1/back.jpg",
+    "back_left": "images/t1/back_left.jpg",
+    "back_right": "images/t1/back_right.jpg"
+   }
+  },
+  {
+   "name": "t2",
    "time": 1533151605.548192,
    "pose": {
     "position": [
@@ -389,16 +599,16 @@
     }
    },
    "images": {
-    "front": "images/t0/front.jpg",
-    "front_left": "images/t0/front_left.jpg",
-    "front_right": "images/t0/front_right.jpg",
-    "back": "images/t0/back.jpg",
-    "back_left": "images/t0/back_left.jpg",
-    "back_right": "images/t0/back_right.jpg"
+    "front": "images/t2/front.jpg",
+    "front_left": "images/t2/front_left.jpg",
+    "front_right": "images/t2/front_right.jpg",
+    "back": "images/t2/back.jpg",
+    "back_left": "images/t2/back_left.jpg",
+    "back_right": "images/t2/back_right.jpg"
    }
   },
   {
-   "name": "t1",
+   "name": "t3",
    "time": 1533151606.04863,
    "pose": {
     "position": [
@@ -494,16 +704,16 @@
     }
    },
    "images": {
-    "front": "images/t1/front.jpg",
-    "front_left": "images/t1/front_left.jpg",
-    "front_right": "images/t1/front_right.jpg",
-    "back": "images/t1/back.jpg",
-    "back_left": "images/t1/back_left.jpg",
-    "back_right": "images/t1/back_right.jpg"
+    "front": "images/t3/front.jpg",
+    "front_left": "images/t3/front_left.jpg",
+    "front_right": "images/t3/front_right.jpg",
+    "back": "images/t3/back.jpg",
+    "back_left": "images/t3/back_left.jpg",
+    "back_right": "images/t3/back_right.jpg"
    }
   },
   {
-   "name": "t2",
+   "name": "t4",
    "time": 1533151606.549066,
    "pose": {
     "position": [
@@ -599,16 +809,16 @@
     }
    },
    "images": {
-    "front": "images/t2/front.jpg",
-    "front_left": "images/t2/front_left.jpg",
-    "front_right": "images/t2/front_right.jpg",
-    "back": "images/t2/back.jpg",
-    "back_left": "images/t2/back_left.jpg",
-    "back_right": "images/t2/back_right.jpg"
+    "front": "images/t4/front.jpg",
+    "front_left": "images/t4/front_left.jpg",
+    "front_right": "images/t4/front_right.jpg",
+    "back": "images/t4/back.jpg",
+    "back_left": "images/t4/back_left.jpg",
+    "back_right": "images/t4/back_right.jpg"
    }
   },
   {
-   "name": "t3",
+   "name": "t5",
    "time": 1533151607.048933,
    "pose": {
     "position": [
@@ -704,16 +914,16 @@
     }
    },
    "images": {
-    "front": "images/t3/front.jpg",
-    "front_left": "images/t3/front_left.jpg",
-    "front_right": "images/t3/front_right.jpg",
-    "back": "images/t3/back.jpg",
-    "back_left": "images/t3/back_left.jpg",
-    "back_right": "images/t3/back_right.jpg"
+    "front": "images/t5/front.jpg",
+    "front_left": "images/t5/front_left.jpg",
+    "front_right": "images/t5/front_right.jpg",
+    "back": "images/t5/back.jpg",
+    "back_left": "images/t5/back_left.jpg",
+    "back_right": "images/t5/back_right.jpg"
    }
   },
   {
-   "name": "t4",
+   "name": "t6",
    "time": 1533151607.548824,
    "pose": {
     "position": [
@@ -809,12 +1019,327 @@
     }
    },
    "images": {
-    "front": "images/t4/front.jpg",
-    "front_left": "images/t4/front_left.jpg",
-    "front_right": "images/t4/front_right.jpg",
-    "back": "images/t4/back.jpg",
-    "back_left": "images/t4/back_left.jpg",
-    "back_right": "images/t4/back_right.jpg"
+    "front": "images/t6/front.jpg",
+    "front_left": "images/t6/front_left.jpg",
+    "front_right": "images/t6/front_right.jpg",
+    "back": "images/t6/back.jpg",
+    "back_left": "images/t6/back_left.jpg",
+    "back_right": "images/t6/back_right.jpg"
+   }
+  },
+  {
+   "name": "t7",
+   "time": 1533151608.048151,
+   "pose": {
+    "position": [
+     631.7696,
+     1624.9664,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.940045944,
+     -0.002750453,
+     0.001128737,
+     -0.341034872
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      631.5264,
+      1625.1797,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940187656,
+      -0.002165613,
+      0.001020909,
+      -0.340648557
+     ]
+    },
+    "front_left": {
+     "position": [
+      631.4747,
+      1625.2251,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940222444,
+      -0.002036834,
+      0.001012256,
+      -0.340553346
+     ]
+    },
+    "front_right": {
+     "position": [
+      631.5814,
+      1625.1314,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940152259,
+      -0.002302404,
+      0.001030118,
+      -0.340745311
+     ]
+    },
+    "back": {
+     "position": [
+      631.6974,
+      1625.0297,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940086625,
+      -0.002600842,
+      0.001077558,
+      -0.340924057
+     ]
+    },
+    "back_left": {
+     "position": [
+      631.7646,
+      1624.9714,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940076951,
+      -0.002694281,
+      0.001111786,
+      -0.340949896
+     ]
+    },
+    "back_right": {
+     "position": [
+      631.6332,
+      1625.086,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940122913,
+      -0.002448893,
+      0.001036325,
+      -0.34082523
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t7/front.jpg",
+    "front_left": "images/t7/front_left.jpg",
+    "front_right": "images/t7/front_right.jpg",
+    "back": "images/t7/back.jpg",
+    "back_left": "images/t7/back_left.jpg",
+    "back_right": "images/t7/back_right.jpg"
+   }
+  },
+  {
+   "name": "t8",
+   "time": 1533151608.54802,
+   "pose": {
+    "position": [
+     635.1193,
+     1622.121,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.940827114,
+     0.003004215,
+     0.003234625,
+     -0.338858162
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      634.8815,
+      1622.3184,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940709754,
+      0.002605534,
+      0.004178802,
+      -0.339176809
+     ]
+    },
+    "front_left": {
+     "position": [
+      634.8304,
+      1622.3609,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940681795,
+      0.002533307,
+      0.004433675,
+      -0.339251655
+     ]
+    },
+    "front_right": {
+     "position": [
+      634.9357,
+      1622.2734,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.94073842,
+      0.002682308,
+      0.003908082,
+      -0.339099924
+     ]
+    },
+    "back": {
+     "position": [
+      635.0495,
+      1622.1789,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940793519,
+      0.002875046,
+      0.003485821,
+      -0.338950053
+     ]
+    },
+    "back_left": {
+     "position": [
+      635.1137,
+      1622.1256,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940847474,
+      0.003007012,
+      0.003264637,
+      -0.338801315
+     ]
+    },
+    "back_right": {
+     "position": [
+      634.9866,
+      1622.2312,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.9407631,
+      0.002764921,
+      0.003711355,
+      -0.339032994
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t8/front.jpg",
+    "front_left": "images/t8/front_left.jpg",
+    "front_right": "images/t8/front_right.jpg",
+    "back": "images/t8/back.jpg",
+    "back_left": "images/t8/back_left.jpg",
+    "back_right": "images/t8/back_right.jpg"
+   }
+  },
+  {
+   "name": "t9",
+   "time": 1533151609.04789,
+   "pose": {
+    "position": [
+     638.0791,
+     1619.6123,
+     0.0
+    ],
+    "quaternion_wxyz": [
+     0.940954152,
+     0.008573446,
+     0.008068996,
+     -0.338329235
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      637.8889,
+      1619.7749,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940903758,
+      0.008305564,
+      0.008076138,
+      -0.338475867
+     ]
+    },
+    "front_left": {
+     "position": [
+      637.848,
+      1619.8098,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940891886,
+      0.008250454,
+      0.008099277,
+      -0.338509662
+     ]
+    },
+    "front_right": {
+     "position": [
+      637.9323,
+      1619.7378,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940916079,
+      0.00836411,
+      0.008051557,
+      -0.338440758
+     ]
+    },
+    "back": {
+     "position": [
+      638.0237,
+      1619.6596,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940939734,
+      0.008495292,
+      0.008070251,
+      -0.338371271
+     ]
+    },
+    "back_left": {
+     "position": [
+      638.0787,
+      1619.6133,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940934528,
+      0.008578741,
+      0.008072675,
+      -0.338383587
+     ]
+    },
+    "back_right": {
+     "position": [
+      637.9732,
+      1619.7028,
+      0.0
+     ],
+     "quaternion_wxyz": [
+      0.940926583,
+      0.008425204,
+      0.008065018,
+      -0.338409717
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t9/front.jpg",
+    "front_left": "images/t9/front_left.jpg",
+    "front_right": "images/t9/front_right.jpg",
+    "back": "images/t9/back.jpg",
+    "back_left": "images/t9/back_left.jpg",
+    "back_right": "images/t9/back_right.jpg"
    }
   }
  ]

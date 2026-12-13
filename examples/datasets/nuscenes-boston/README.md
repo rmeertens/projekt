@@ -1,6 +1,6 @@
 # nuScenes · Boston Seaport (scene-0103)
 
-Six cameras, five keyframes (0.5 s apart, ~4 m each) from **nuScenes v1.0-mini**, scene-0103 (keyframes 4–8): a crosswalk ahead of the front camera in the first frame and behind the back camera in the last, double yellow centre line.
+Six cameras, ten keyframes (0.5 s apart, ~4 m each) from **nuScenes v1.0-mini**, scene-0103 (keyframes 2–11): a crosswalk ahead of the front camera in the first frame and behind the back camera in the last, double yellow centre line.
 
 - Images downscaled from 1600×900 to 960×540 (the calibration keeps the 1600×900 intrinsics; the app rescales).
 - Extrinsics: `calibrated_sensor` (camera → ego vehicle). Images are already undistorted.

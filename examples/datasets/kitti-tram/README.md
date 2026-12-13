@@ -1,6 +1,6 @@
 # KITTI · Karlsruhe, next to the tram (2011_09_26_drive_0001)
 
-The two colour cameras of the stereo rig (left = `image_02`, right = `image_03`), four frames 0.5 s apart (frames 40, 45, 50, 55; ~5.6 m each) from the **KITTI raw data**, drive `2011_09_26_drive_0001` (synced + rectified): dashed lane lines and tram tracks.
+The two colour cameras of the stereo rig (left = `image_02`, right = `image_03`), ten frames 0.5 s apart (frames 30, 35, … 75; ~5.6 m each) from the **KITTI raw data**, drive `2011_09_26_drive_0001` (synced + rectified): dashed lane lines and tram tracks.
 
 - Images: the rectified 1242×375 images; intrinsics from `P_rect_02` / `P_rect_03`, no distortion.
 - Extrinsics: camera → IMU (the GPS/IMU unit, 0.93 m above the road) from `calib_cam_to_cam` (`R_rect_00`, `P_rect`), `calib_velo_to_cam` and `calib_imu_to_velo`.

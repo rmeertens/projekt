@@ -1,6 +1,6 @@
 # PandaSet · San Francisco (sequence 011)
 
-Six cameras, four frames (0.6 s apart, ~7 m each) from **PandaSet**, sequence 011 (frames 30, 36, 42, 48): the car drives straight over two crosswalks, with lane lines and arrows on both sides.
+Six cameras, ten frames (0.6 s apart, ~7 m each) from **PandaSet**, sequence 011 (frames 24, 30, … 78): the car drives straight over two crosswalks, with lane lines and arrows on both sides.
 
 - Images downscaled from 1920×1080 to 960×540 (the calibration keeps the 1920×1080 intrinsics; the app rescales).
 - PandaSet gives every image its own camera pose in the world and no fixed mounts. The vehicle is the lidar pose (turned so x points forward); each camera's mount is its pose relative to the vehicle at its own timestamp, averaged over the sequence (it varies by under 0.1° and 3 cm).

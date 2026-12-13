@@ -1,6 +1,6 @@
 # KITTI-360 · two front cameras + two fisheyes (2013_05_28_drive_0003)
 
-The four cameras of the **KITTI-360** car: the rectified stereo pair looking ahead (`front_left` = `image_00`, `front_right` = `image_01`) and the two 180° fisheyes looking sideways (`fisheye_left` = `image_02`, `fisheye_right` = `image_03`), four frames 0.5 s apart (frames 705, 710, 715, 720; ~8 m each) of drive `2013_05_28_drive_0003_sync`: a three-lane road with dashed lane lines. The fisheyes overlap the front cameras ahead of the car and see what the front cameras saw a frame earlier.
+The four cameras of the **KITTI-360** car: the rectified stereo pair looking ahead (`front_left` = `image_00`, `front_right` = `image_01`) and the two 180° fisheyes looking sideways (`fisheye_left` = `image_02`, `fisheye_right` = `image_03`), ten frames 0.5 s apart (frames 695, 700, … 740; ~8 m each) of drive `2013_05_28_drive_0003_sync`: a three-lane road with dashed lane lines. The fisheyes overlap the front cameras ahead of the car and see what the front cameras saw a frame earlier.
 
 - Front cameras: the rectified 1408×376 images; intrinsics from `P_rect_00` / `P_rect_01`, no distortion; pose from `calib_cam_to_pose` and `R_rect`.
 - Fisheyes: 1400×1400 scaled to 1000×1000. KITTI-360 calibrates them with the MEI (unified omnidirectional) model; here r(θ) is refitted as Kannala-Brandt (`fisheye`), max error 0.04 px up to 92° off axis; the tangential terms (~0.5 px) are dropped. The car's roof and bonnet are in view and land on the ground under the car.

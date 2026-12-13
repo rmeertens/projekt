@@ -1,6 +1,6 @@
 # Tokyo · Takanawadai (26047_Record004)
 
-Five cameras, four frames (~5 m apart) from Dynamic Map Platform's **Hard Intersection Multimodal Samples**, record 26047_Record004 (frames 4–7): a mapping vehicle drives up to a crosswalk at the Takanawadai intersection, with orange centre lines, arrows and stop lines.
+Five cameras, ten frames (~5 m apart) from Dynamic Map Platform's **Hard Intersection Multimodal Samples**, record 26047_Record004 (frames 2–11): a mapping vehicle drives up to a crosswalk at the Takanawadai intersection, with orange centre lines, arrows and stop lines.
 
 - The 360° camera head has six cameras; the five ring cameras are used (front, front-left, front-right, back-left, back-right; portrait, 2048×2464) and the upward one is left out. Images downscaled to 800×962 (the calibration keeps the full-size intrinsics; the app rescales).
 - The dataset gives one pose per image (COLMAP format, in the Japanese plane coordinate system EPSG:6677) and no fixed mounts. The rig is the camera head, with x along the front camera's view; each camera's mount is its pose relative to the head, averaged over the record. Poses are moved so the first frame is at the origin.

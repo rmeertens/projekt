@@ -4,12 +4,12 @@ Turn a few frames of public driving datasets into Projekt demos (`examples/datas
 
 ```
 pip install numpy pandas pyarrow pillow
-python3 tools/datasets/nuscenes.py /tmp/nus scene-0103 4,5,6,7,8 examples/datasets/nuscenes-boston 960
-python3 tools/datasets/av2.py val/1f434d15-8745-3fba-9c3e-ccb026688397 5,7.5,9.5,11 examples/datasets/argoverse2-crosswalk 0.5
-python3 tools/datasets/kitti.py 2011_09_26 0001 40,45,50,55 examples/datasets/kitti-tram
-python3 tools/datasets/kitti360.py 0003 705,710,715,720 examples/datasets/kitti360-lanes 1000
-python3 tools/datasets/pandaset.py 011 30,36,42,48 examples/datasets/pandaset-sf 960
-python3 tools/datasets/dmp.py /tmp/dmp 26047_Record004 4,5,6,7 examples/datasets/tokyo-takanawadai 800
+python3 tools/datasets/nuscenes.py /tmp/nus scene-0103 2,3,4,5,6,7,8,9,10,11 examples/datasets/nuscenes-boston 960
+python3 tools/datasets/av2.py val/1f434d15-8745-3fba-9c3e-ccb026688397 4.5,5.5,6.5,7.5,8.5,9.5,10.5,11.5,12.5,13.5 examples/datasets/argoverse2-crosswalk 0.5
+python3 tools/datasets/kitti.py 2011_09_26 0001 30,35,40,45,50,55,60,65,70,75 examples/datasets/kitti-tram
+python3 tools/datasets/kitti360.py 0003 695,700,705,710,715,720,725,730,735,740 examples/datasets/kitti360-lanes 1000
+python3 tools/datasets/pandaset.py 011 24,30,36,42,48,54,60,66,72,78 examples/datasets/pandaset-sf 960
+python3 tools/datasets/dmp.py /tmp/dmp 26047_Record004 2,3,4,5,6,7,8,9,10,11 examples/datasets/tokyo-takanawadai 800
 python3 tools/datasets/parkrecon.py data1 540 examples/datasets/parkrecon-garage
 ```
 
