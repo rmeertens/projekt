@@ -3575,6 +3575,12 @@ const DEMOS = [
     settings: { maxRange: 30 }, source: 'KITTI raw data (KIT / TTIC), 2011_09_26_drive_0001', url: 'https://www.cvlibs.net/datasets/kitti/raw_data.php', license: 'CC BY-NC-SA 3.0' },
   { id: 'kitti360', group: 'Open datasets', title: 'KITTI-360 · stereo + fisheyes', sub: '2 front cameras, 2 side fisheyes (180°), 4 frames · lane dashes', dir: 'kitti360-lanes',
     settings: { maxRange: 20 }, source: 'KITTI-360 (Tübingen / KIT), 2013_05_28_drive_0003', url: 'https://www.cvlibs.net/datasets/kitti-360/', license: 'CC BY-NC-SA 3.0' },
+  { id: 'pandaset', group: 'Open datasets', title: 'PandaSet · San Francisco', sub: '6 cameras, 4 frames · crosswalk, lane lines', dir: 'pandaset-sf',
+    settings: { maxRange: 20 }, source: 'PandaSet (Hesai / Scale AI), sequence 011', url: 'https://pandaset.org', license: 'CC BY 4.0' },
+  { id: 'tokyo', group: 'Open datasets', title: 'Tokyo · Takanawadai', sub: '5 cameras of a 360° head, 4 frames · crosswalks', dir: 'tokyo-takanawadai',
+    settings: { maxRange: 20 }, source: 'Hard Intersection Multimodal Samples (Dynamic Map Platform), 26047_Record004', url: 'https://huggingface.co/datasets/dynamic-maps/hard-intersection-multimodal-sample', license: 'CC BY 4.0' },
+  { id: 'parking', group: 'Open datasets', title: 'ParkRecon3D · car park', sub: '4 surround-view fisheyes, 1 frame · parking bays', dir: 'parkrecon-garage',
+    settings: { maxRange: 8 }, source: 'ParkRecon3D (ParkGaussian, CVPR 2026), data1', url: 'https://huggingface.co/datasets/pipa83165/ParkRecon3D', license: 'Apache-2.0' },
 ];
 function renderDemoMenu() {
   const el = $('demo-list');
@@ -3621,7 +3627,7 @@ async function loadDemoById(id) {
   const note = $('demo-note');
   note.hidden = !d.dir;
   if (!d.dir) { status(''); return loadDemo(d.synth); }
-  note.innerHTML = `<b>${esc(d.title)}</b>: ${esc(d.source)}. <a href="${d.url}" target="_blank" rel="noopener">Source</a>, license <b>${esc(d.license)}</b> (non-commercial); `
+  note.innerHTML = `<b>${esc(d.title)}</b>: ${esc(d.source)}. <a href="${d.url}" target="_blank" rel="noopener">Source</a>, license <b>${esc(d.license)}</b> (${/NC/.test(d.license) ? 'non-commercial' : 'attribution required'}); `
     + `<a href="examples/datasets/${d.dir}/README.md" target="_blank" rel="noopener">about this excerpt</a>. Calibration as published: try <i>Auto-align</i> or nudge a camera to see what a calibration error looks like.`;
   $('busy').textContent = `Loading ${d.title}…`; $('busy').hidden = false;
   try {

@@ -1,0 +1,704 @@
+{
+ "world_up": "z",
+ "ground_height": -0.252,
+ "cameras": [
+  {
+   "name": "front",
+   "image": "images/t0/front.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 1970.0131,
+    "fy": 1970.0091,
+    "cx": 970.0002,
+    "cy": 483.2988,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     0.853786,
+     0.00269,
+     1.816399
+    ],
+    "rotation_matrix": [
+     [
+      0.010298407,
+      0.003530684,
+      0.999940737
+     ],
+     [
+      -0.9997679,
+      -0.01888777,
+      0.010363317
+     ],
+     [
+      0.01892324,
+      -0.999815376,
+      0.003335351
+     ]
+    ]
+   }
+  },
+  {
+   "name": "front_left",
+   "image": "images/t0/front_left.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 929.8429,
+    "fy": 930.0592,
+    "cx": 972.1794,
+    "cy": 508.0057,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     1.514319,
+     0.652482,
+     1.542704
+    ],
+    "rotation_matrix": [
+     [
+      0.848919109,
+      0.000936373,
+      0.528521967
+     ],
+     [
+      -0.528521218,
+      0.003947862,
+      0.848910912
+     ],
+     [
+      -0.001291635,
+      -0.999991769,
+      0.003846309
+     ]
+    ]
+   }
+  },
+  {
+   "name": "front_right",
+   "image": "images/t0/front_right.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 930.0407,
+    "fy": 930.0324,
+    "cx": 965.0525,
+    "cy": 463.4161,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     1.492532,
+     -0.595193,
+     1.610139
+    ],
+    "rotation_matrix": [
+     [
+      -0.842989439,
+      0.016554578,
+      0.537675322
+     ],
+     [
+      -0.53783874,
+      -0.007516264,
+      -0.843014232
+     ],
+     [
+      -0.009914435,
+      -0.999834712,
+      0.015239824
+     ]
+    ]
+   }
+  },
+  {
+   "name": "left",
+   "image": "images/t0/left.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 930.4514,
+    "fy": 930.0891,
+    "cx": 991.6883,
+    "cy": 541.6057,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     0.553469,
+     0.53841,
+     1.592466
+    ],
+    "rotation_matrix": [
+     [
+      0.999424494,
+      0.007076074,
+      -0.033175431
+     ],
+     [
+      0.033053317,
+      0.016727399,
+      0.999313601
+     ],
+     [
+      0.007626155,
+      -0.999835048,
+      0.016483884
+     ]
+    ]
+   }
+  },
+  {
+   "name": "right",
+   "image": "images/t0/right.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 922.5465,
+    "fy": 922.4229,
+    "cx": 945.057,
+    "cy": 517.575,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     0.597043,
+     -0.695544,
+     1.555627
+    ],
+    "rotation_matrix": [
+     [
+      -0.999531292,
+      0.003065615,
+      0.030459793
+     ],
+     [
+      -0.030503133,
+      -0.015253649,
+      -0.999418273
+     ],
+     [
+      -0.002599209,
+      -0.999878957,
+      0.015340011
+     ]
+    ]
+   }
+  },
+  {
+   "name": "back",
+   "image": "images/t0/back.jpg",
+   "width": 1920,
+   "height": 1080,
+   "intrinsics": {
+    "model": "pinhole",
+    "fx": 933.4667,
+    "fy": 934.6754,
+    "cx": 896.4692,
+    "cy": 507.3557,
+    "distortion": [
+     0,
+     0,
+     0,
+     0,
+     0
+    ]
+   },
+   "extrinsics": {
+    "type": "camera_to_world",
+    "camera_frame": "opencv",
+    "translation": [
+     -0.245432,
+     -0.033274,
+     1.66834
+    ],
+    "rotation_matrix": [
+     [
+      -0.036237315,
+      -0.003194922,
+      -0.999338106
+     ],
+     [
+      0.999336899,
+      -0.003670596,
+      -0.036225536
+     ],
+     [
+      -0.003552429,
+      -0.99998816,
+      0.003325816
+     ]
+    ]
+   }
+  }
+ ],
+ "frames": [
+  {
+   "name": "t0",
+   "time": 1557540588.300522,
+   "pose": {
+    "position": [
+     1.1632,
+     24.1602,
+     -0.0178
+    ],
+    "quaternion_wxyz": [
+     0.732000523,
+     0.004055175,
+     0.005929998,
+     0.681266192
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      1.1307,
+      23.656,
+      -0.0138
+     ],
+     "quaternion_wxyz": [
+      0.731932957,
+      0.003666632,
+      0.00626476,
+      0.681337989
+     ]
+    },
+    "front_left": {
+     "position": [
+      1.1238,
+      23.5468,
+      -0.0129
+     ],
+     "quaternion_wxyz": [
+      0.731914987,
+      0.003535243,
+      0.006250473,
+      0.681358119
+     ]
+    },
+    "front_right": {
+     "position": [
+      1.1377,
+      23.7651,
+      -0.0146
+     ],
+     "quaternion_wxyz": [
+      0.731947549,
+      0.00375064,
+      0.006192408,
+      0.681322517
+     ]
+    },
+    "left": {
+     "position": [
+      1.1107,
+      23.3391,
+      -0.0111
+     ],
+     "quaternion_wxyz": [
+      0.731880267,
+      0.003278147,
+      0.006212731,
+      0.681397043
+     ]
+    },
+    "right": {
+     "position": [
+      1.1511,
+      23.9725,
+      -0.0163
+     ],
+     "quaternion_wxyz": [
+      0.731975258,
+      0.00391039,
+      0.006054802,
+      0.681293087
+     ]
+    },
+    "back": {
+     "position": [
+      1.0987,
+      23.1503,
+      -0.0093
+     ],
+     "quaternion_wxyz": [
+      0.731848625,
+      0.003044494,
+      0.006178392,
+      0.681432424
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t0/front.jpg",
+    "front_left": "images/t0/front_left.jpg",
+    "front_right": "images/t0/front_right.jpg",
+    "left": "images/t0/left.jpg",
+    "right": "images/t0/right.jpg",
+    "back": "images/t0/back.jpg"
+   }
+  },
+  {
+   "name": "t1",
+   "time": 1557540588.90029,
+   "pose": {
+    "position": [
+     1.5757,
+     30.5577,
+     -0.0404
+    ],
+    "quaternion_wxyz": [
+     0.732112219,
+     0.002883315,
+     0.004883252,
+     0.681160436
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      1.54,
+      30.0063,
+      -0.0386
+     ],
+     "quaternion_wxyz": [
+      0.732257356,
+      0.002541416,
+      0.004927522,
+      0.681005451
+     ]
+    },
+    "front_left": {
+     "position": [
+      1.5322,
+      29.8868,
+      -0.0384
+     ],
+     "quaternion_wxyz": [
+      0.732289196,
+      0.002567678,
+      0.004875374,
+      0.680971491
+     ]
+    },
+    "front_right": {
+     "position": [
+      1.5477,
+      30.1256,
+      -0.0389
+     ],
+     "quaternion_wxyz": [
+      0.732226015,
+      0.00261542,
+      0.004918438,
+      0.681038935
+     ]
+    },
+    "left": {
+     "position": [
+      1.5175,
+      29.6595,
+      -0.0379
+     ],
+     "quaternion_wxyz": [
+      0.73234985,
+      0.002625871,
+      0.004771204,
+      0.680906776
+     ]
+    },
+    "right": {
+     "position": [
+      1.5624,
+      30.3525,
+      -0.0398
+     ],
+     "quaternion_wxyz": [
+      0.732166381,
+      0.002756161,
+      0.004901177,
+      0.681102615
+     ]
+    },
+    "back": {
+     "position": [
+      1.504,
+      29.453,
+      -0.0373
+     ],
+     "quaternion_wxyz": [
+      0.732404966,
+      0.002678747,
+      0.004676516,
+      0.680847943
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t1/front.jpg",
+    "front_left": "images/t1/front_left.jpg",
+    "front_right": "images/t1/front_right.jpg",
+    "left": "images/t1/left.jpg",
+    "right": "images/t1/right.jpg",
+    "back": "images/t1/back.jpg"
+   }
+  },
+  {
+   "name": "t2",
+   "time": 1557540589.500231,
+   "pose": {
+    "position": [
+     1.996,
+     37.4794,
+     -0.0348
+    ],
+    "quaternion_wxyz": [
+     0.730391331,
+     0.003131026,
+     0.004192019,
+     0.683008878
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      1.9615,
+      36.8898,
+      -0.0356
+     ],
+     "quaternion_wxyz": [
+      0.730361896,
+      0.003250428,
+      0.004308852,
+      0.683039069
+     ]
+    },
+    "front_left": {
+     "position": [
+      1.954,
+      36.762,
+      -0.0361
+     ],
+     "quaternion_wxyz": [
+      0.730369503,
+      0.003366378,
+      0.004264189,
+      0.683030653
+     ]
+    },
+    "front_right": {
+     "position": [
+      1.969,
+      37.0174,
+      -0.0354
+     ],
+     "quaternion_wxyz": [
+      0.730368225,
+      0.003224573,
+      0.004284111,
+      0.68303258
+     ]
+    },
+    "left": {
+     "position": [
+      1.9397,
+      36.5187,
+      -0.0372
+     ],
+     "quaternion_wxyz": [
+      0.730384927,
+      0.003593163,
+      0.004174499,
+      0.683013558
+     ]
+    },
+    "right": {
+     "position": [
+      1.9832,
+      37.2599,
+      -0.0351
+     ],
+     "quaternion_wxyz": [
+      0.73038025,
+      0.003175402,
+      0.004237057,
+      0.683020245
+     ]
+    },
+    "back": {
+     "position": [
+      1.9267,
+      36.2977,
+      -0.0379
+     ],
+     "quaternion_wxyz": [
+      0.730398885,
+      0.003799279,
+      0.004092974,
+      0.68299801
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t2/front.jpg",
+    "front_left": "images/t2/front_left.jpg",
+    "front_right": "images/t2/front_right.jpg",
+    "left": "images/t2/left.jpg",
+    "right": "images/t2/right.jpg",
+    "back": "images/t2/back.jpg"
+   }
+  },
+  {
+   "name": "t3",
+   "time": 1557540590.100112,
+   "pose": {
+    "position": [
+     2.4455,
+     44.8317,
+     0.0069
+    ],
+    "quaternion_wxyz": [
+     0.731202181,
+     0.006164179,
+     0.001111923,
+     0.682132052
+    ]
+   },
+   "camera_poses": {
+    "front": {
+     "position": [
+      2.4083,
+      44.206,
+      -0.0009
+     ],
+     "quaternion_wxyz": [
+      0.731206388,
+      0.006619162,
+      -0.000132921,
+      0.682124172
+     ]
+    },
+    "front_left": {
+     "position": [
+      2.4,
+      44.0704,
+      -0.0029
+     ],
+     "quaternion_wxyz": [
+      0.731217562,
+      0.006726723,
+      -0.000301836,
+      0.682111088
+     ]
+    },
+    "front_right": {
+     "position": [
+      2.4163,
+      44.3414,
+      0.0008
+     ],
+     "quaternion_wxyz": [
+      0.731205493,
+      0.006520477,
+      0.000136547,
+      0.682126082
+     ]
+    },
+    "left": {
+     "position": [
+      2.3842,
+      43.8124,
+      -0.0067
+     ],
+     "quaternion_wxyz": [
+      0.731239306,
+      0.006931669,
+      -0.000618126,
+      0.682085513
+     ]
+    },
+    "right": {
+     "position": [
+      2.4316,
+      44.5988,
+      0.0039
+     ],
+     "quaternion_wxyz": [
+      0.731203729,
+      0.006332816,
+      0.000649032,
+      0.682129446
+     ]
+    },
+    "back": {
+     "position": [
+      2.3699,
+      43.5779,
+      -0.0099
+     ],
+     "quaternion_wxyz": [
+      0.731259007,
+      0.007117938,
+      -0.000905619,
+      0.682062153
+     ]
+    }
+   },
+   "images": {
+    "front": "images/t3/front.jpg",
+    "front_left": "images/t3/front_left.jpg",
+    "front_right": "images/t3/front_right.jpg",
+    "left": "images/t3/left.jpg",
+    "right": "images/t3/right.jpg",
+    "back": "images/t3/back.jpg"
+   }
+  }
+ ]
+}
