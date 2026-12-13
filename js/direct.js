@@ -55,6 +55,16 @@ function bandPass(r, rad) {
   for (let i = 0; i < val.length; i++) if (r.val[i] === r.val[i] && a.w[i] > 0.7 && b.w[i] > 0.3) val[i] = a.v[i] / a.w[i] - b.v[i] / b.w[i];
   return { ...r, val };
 }
+// a raster's band-passed, shrunk copy, kept with the raster: every camera is the reference of every
+// other one, so the same copies are asked for again and again
+const bandCache = new WeakMap();
+function bandOf(r, cellM, rad) {
+  let m = bandCache.get(r);
+  if (!m) bandCache.set(r, (m = new Map()));
+  const k = `${cellM}|${rad}`;
+  if (!m.has(k)) m.set(k, bandPass(shrink(r, Math.max(1, Math.round(cellM / r.cell))), rad));
+  return m.get(k);
+}
 
 function bilin(r, x, y) {
   const fx = (x - r.x0) / r.cell - 0.5, fy = (y - r.y0) / r.cell - 0.5;
@@ -98,7 +108,7 @@ export function directAlign({ target, refs, free = { yaw: true, pitch: true, rol
   const cam = target.cam;
   const levels = [3, 1].map((rad) => {
     // reference map: mean of the other cameras' band-passed ground
-    const bands = refs.map((r) => bandPass(shrink(r, Math.max(1, Math.round(cellM / r.cell))), rad));
+    const bands = refs.map((r) => bandOf(r, cellM, rad));
     if (!bands.length) return null;
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (const b of bands) { x0 = Math.min(x0, b.x0); y0 = Math.min(y0, b.y0); x1 = Math.max(x1, b.x0 + b.n * b.cell); y1 = Math.max(y1, b.y0 + b.n * b.cell); }
@@ -120,7 +130,7 @@ export function directAlign({ target, refs, free = { yaw: true, pitch: true, rol
     // the camera's own cells as rays with their band-passed brightness
     const cand = [];
     target.slots.forEach((s, si) => {
-      const b = bandPass(shrink(s.raster, Math.max(1, Math.round(cellM / s.raster.cell))), rad);
+      const b = bandOf(s.raster, cellM, rad);
       for (let j = 0; j < b.n; j++) for (let i = 0; i < b.n; i++) {
         const v = b.val[j * b.n + i];
         if (v !== v) continue;

@@ -774,14 +774,36 @@ export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 
   const all = [];
   segsPerCam.forEach((segs, c) => segs.forEach((s) => all.push({ ...s, cam: c, used: false })));
   all.sort((p, q) => q.len - p.len);
+  // Spatial index: per camera a ground grid of the segments' bounding boxes. A segment that can
+  // pair with s (angle, distance and gap within tolerance) has its box within `pad` of s's box:
+  // its point nearest to s is at most distTol aside and gapTol along, plus what half its length
+  // can swing at angTol.
+  let maxLen = 0;
+  for (const s of all) maxLen = Math.max(maxLen, Math.hypot(s.b[0] - s.a[0], s.b[1] - s.a[1]));
+  const pad = distTol + gapTol + (maxLen / 2) * Math.tan((angTol * Math.PI) / 180) + 1e-6, G = Math.max(1, pad);
+  const cellsOf = (s, m, f) => {
+    const x0 = Math.floor((Math.min(s.a[0], s.b[0]) - m) / G), x1 = Math.floor((Math.max(s.a[0], s.b[0]) + m) / G);
+    const y0 = Math.floor((Math.min(s.a[1], s.b[1]) - m) / G), y1 = Math.floor((Math.max(s.a[1], s.b[1]) + m) / G);
+    for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) f(x * 73856093 ^ y * 19349663);
+  };
+  const grids = segsPerCam.map(() => new Map());
+  all.forEach((s, i) => { s.idx = i; cellsOf(s, 0, (k) => { const g = grids[s.cam]; let l = g.get(k); if (!l) g.set(k, (l = [])); l.push(s); }); });
+  const seen = new Uint32Array(all.length);
+  let stamp = 0;
+  const near = (s, c) => { // unused segments of camera c that may pair with s, in the order of `all`
+    const out = [], g = grids[c];
+    stamp++;
+    cellsOf(s, pad, (k) => { for (const o of g.get(k) || []) if (!o.used && seen[o.idx] !== stamp) { seen[o.idx] = stamp; out.push(o); } });
+    return out.sort((p, q) => p.idx - q.idx);
+  };
   const groups = [];
   for (const s of all) {
     if (s.used) continue;
     const g = new Map([[s.cam, s]]);
     for (let c = 0; c < segsPerCam.length; c++) {
-      if (c === s.cam) continue;
+      if (c === s.cam || !grids[c].size) continue;
       const ok = (r) => r.angle <= angTol && r.dist <= distTol && r.gap <= gapTol && r.samePol;
-      const cands = all.filter((o) => o.cam === c && !o.used)
+      const cands = near(s, c)
         .map((o) => ({ o, r: relation(s, o) }))
         // must agree with the seed and with every camera already in the group
         .filter(({ o, r }) => ok(r) && [...g.values()].every((m) => m === s || ok(relation(m, o))))
