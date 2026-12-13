@@ -286,7 +286,17 @@ export function parseFrames(list, worldUp = 'z', warnings = []) {
   // odometry without height (nuScenes zeroes it): every frame at the same z while the rig tilts
   const tilt = (R) => Math.acos(Math.max(-1, Math.min(1, R[8])));
   const noHeight = raw.length > 1 && raw.every((f) => Math.abs(f.t[2] - raw[0].t[2]) < 1e-6) && raw.some((f) => tilt(f.R) > 0.001);
-  for (const f of raw) f.noHeight = noHeight;
+  // Such a rig still drives along its own ground plane, so the height follows from the tilt:
+  // each step's rise is what keeps the displacement in the plane (mean normal of its two ends).
+  if (noHeight) {
+    const rise = (a, b) => { const n = [a.R[2] + b.R[2], a.R[5] + b.R[5], a.R[8] + b.R[8]]; return -(n[0] * (b.t[0] - a.t[0]) + n[1] * (b.t[1] - a.t[1])) / n[2]; };
+    let z = raw[0].t[2];
+    const zs = raw.map((f, i) => (i ? (z += rise(raw[i - 1], f)) : z));
+    raw.forEach((f, i) => {
+      for (const p of Object.values(f.cams)) p.t = [p.t[0], p.t[1], zs[i] + rise(f, p)];
+      f.t = [f.t[0], f.t[1], zs[i]]; f.heightFromTilt = true;
+    });
+  }
   // express everything in the first frame's rig frame (odometry often has a far-away origin)
   const R0T = M3.T(raw[0].R), t0 = raw[0].t;
   const rel = (p) => ({ R: M3.mul(R0T, p.R), t: M3.mv(R0T, sub(p.t, t0)) });

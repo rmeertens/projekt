@@ -196,14 +196,13 @@ function sceneBounds() {
 
 // Ground: in a sequence the ground follows the rig's path (or each frame's pose): groundOf /
 // groundFor in camera.js. The views draw on the current frame's ground, curGround().
-// auto: each frame's pose when the odometry has no height (frames' heights would be wrong
-// relative to each other), else the path surface
-const groundModeUsed = () => state.settings.groundMode !== 'auto' ? state.settings.groundMode : state.frames.some((f) => f.noHeight) ? 'rig' : 'path';
+// auto: the path surface (odometry without height gets its heights from the tilt in parseFrames)
+const groundModeUsed = () => state.settings.groundMode !== 'auto' ? state.settings.groundMode : 'path';
 function syncGround() {
   groundOpts.mode = groundModeUsed();
   const hint = $('ground-mode-hint');
   if (hint) hint.textContent = !multiFrame() ? '' : state.settings.groundMode === 'auto'
-    ? (groundOpts.mode === 'rig' ? 'auto: each frame\'s pose (the odometry has no height)' : 'auto: follows the path') : '';
+    ? (state.frames.some((f) => f.heightFromTilt) ? 'auto: follows the path (the odometry has no height: worked out from the vehicle\'s tilt)' : 'auto: follows the path') : '';
   setGroundPath(state.frames, state.settings.groundZ);
 }
 const frameGround = (k) => { const f = state.frames[k]; return groundFor(f && !f.implicit ? f : null, state.settings.groundZ); };
