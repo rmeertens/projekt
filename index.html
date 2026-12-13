@@ -196,6 +196,7 @@
               <button data-mode="raw" class="on">Raw</button><button data-mode="rect">Rectified</button>
             </div>
             <label class="snap" title="Snap lines you draw to the nearest light/dark edge (e.g. one side of a painted line)"><input id="img-snap" type="checkbox" checked> snap to edge</label>
+            <label id="img-future-wrap" class="snap" hidden title="Also show the lines marked in later frames of the sequence, where they lie in this frame (dashed in the image, thin in the 2D/3D view). Off: only this frame and earlier ones"><input id="img-future" type="checkbox" checked> future lines</label>
             <label class="snap" title="Draw the light/dark edges the line detector finds in this camera (yellow)"><input id="img-det" type="checkbox"> edges</label>
             <label id="rect-fov-wrap" hidden title="This camera sees more than a distortion-free (pinhole) image can hold. The rectified view shows the whole image up to this field of view; the outer edge beyond it is cut off.">Max FOV <input id="rect-fov" type="number" value="160" min="20" max="170" step="5">°</label>
           </div>

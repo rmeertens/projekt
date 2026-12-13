@@ -601,8 +601,11 @@ function tag(ctx, text, x, y, fg, bg) {
 
 // lines on the 2D / 3D views. In the Preview only those of the frames whose images are shown
 // (the current one, the compared one, or all with All frames); the other tabs show every frame
+// Lines tab, "future lines" off: lines marked in later frames of the sequence are not shown
+const futureHidden = (l) => state.tab === 'lines' && !$('img-future').checked && frameIdx(l) > state.frame;
 function overlayLines() {
-  const ls = shownLines();
+  let ls = shownLines();
+  if (state.tab === 'lines' && multiFrame() && !$('img-future').checked) ls = ls.filter((l) => !futureHidden(l));
   if (state.tab !== 'preview' || allFramesOn() || !multiFrame()) return ls;
   return ls.filter((l) => { const k = frameIdx(l); return k === state.frame || (cmpFrames() && k === state.cmpFrame); });
 }
@@ -954,6 +957,7 @@ function setCmpFrame(k) {
 function renderFrameUI() {
   const on = multiFrame();
   document.body.classList.toggle('has-frames', on);
+  $('img-future-wrap').hidden = !on;
   if (!on) state.cmpFrame = -1;
   const opts = (sel) => state.frames.map((f, i) => `<option value="${i}" ${i === sel ? 'selected' : ''}>${esc(f.name)}</option>`).join('');
   for (const el of document.querySelectorAll('.frame-nav')) {
@@ -1706,7 +1710,7 @@ function drawImageInner() {
   const ownLabels = new Set(state.lines.filter(isActiveSlot).map((l) => l.label));
   const detOnly = state.tab === 'settings'; // Settings: only the detected edges
   for (const l of detOnly ? [] : shownLines()) {
-    if (isActiveSlot(l)) continue; // (lines of other frames are drawn like other cameras')
+    if (isActiveSlot(l) || futureHidden(l)) continue; // (lines of other frames are drawn like other cameras')
     const oc = camByName(l.camera);
     if (!oc) continue;
     const seg = groundSeg(l);
@@ -1848,7 +1852,7 @@ function hitTest(x, y) {
   // one pairs the selected line with it, or picks its label for the next drag
   const own = new Set(linesOfActive().map((l) => l.label));
   for (const l of shownLines()) {
-    if (isActiveSlot(l) || own.has(l.label)) continue;
+    if (isActiveSlot(l) || own.has(l.label) || futureHidden(l)) continue;
     const seg = groundSeg(l);
     if (!seg) continue;
     const pts = sampleGroundInto(v, seg[0], seg[1], 48).map((q) => q && inImage(v, q, 0) ? toScr(q) : null);
@@ -3470,6 +3474,7 @@ $('btn-det-reset').addEventListener('click', () => {
   renderDetSettings();
   onDetChanged();
 });
+$('img-future').addEventListener('change', () => { drawImage(); requestRender(); });
 $('img-det').addEventListener('change', (e) => { state.settings.showDet = e.target.checked; drawImage(); });
 
 // ---- Preview tab: blend mode, A/B, fade slider
