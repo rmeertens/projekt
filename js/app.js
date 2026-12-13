@@ -643,9 +643,26 @@ function drawOverlay(rects, dpr) {
         tag(ctx, label, p[0], p[1] - 12, '#fff', bg);
       }
       // camera names
+      // each sits where its camera looks, and steps further out until it is clear of the others:
+      // the cameras of a compact head are a few pixels apart
+      const placed = [];
       for (const c of state.cams) {
         const p = projPt(c.cam.C, cam, r);
-        if (p) tag(ctx, c.cam.name, p[0], p[1] - 14, c.color, '#0b0d12cc');
+        if (!p) continue;
+        const f = M3.mv(c.cam.R, [0, 0, 1]);
+        const q = projPt([c.cam.C[0] + f[0], c.cam.C[1] + f[1], c.cam.C[2] + f[2]], cam, r);
+        let dx = q ? q[0] - p[0] : 0, dy = q ? q[1] - p[1] : 0;
+        const n = Math.hypot(dx, dy);
+        if (n < 1) { dx = 0; dy = -1; } else { dx /= n; dy /= n; }
+        ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
+        const w = ctx.measureText(c.cam.name).width + 8;
+        let x = p[0], y = p[1];
+        for (let k = 0; k < 8; k++) {
+          x = p[0] + dx * (16 + k * 14) * (1 + Math.abs(dx) * w / 40); y = p[1] + dy * (16 + k * 14);
+          if (!placed.some((b) => Math.abs(b[0] - x) < (b[2] + w) / 2 + 2 && Math.abs(b[1] - y) < 18)) break;
+        }
+        placed.push([x, y, w]);
+        tag(ctx, c.cam.name, x, y, c.color, '#0b0d12cc');
       }
       if (multiFrame() && state.settings.frustums) state.frames.forEach((f, i) => {
         if (i === state.frame) return;

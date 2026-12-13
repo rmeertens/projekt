@@ -41,7 +41,7 @@ header {
 
 main { display: flex; height: calc(100% - 44px); }
 #sidebar {
-  width: 330px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel);
+  width: 350px; flex: none; overflow-y: auto; border-right: 1px solid var(--line); background: var(--panel);
 }
 #sidebar section { padding: 12px 14px; border-bottom: 1px solid var(--line); }
 .drop {
@@ -69,7 +69,7 @@ textarea#calib {
 
 .cam-list { display: flex; flex-direction: column; gap: 6px; }
 .cam { background: var(--panel2); border: 1px solid var(--line); border-radius: 7px; }
-.cam-head { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+.cam-head { display: flex; align-items: center; gap: 6px; padding: 6px 8px; }
 .cam-head .sw { width: 12px; height: 12px; border-radius: 3px; flex: none; }
 .cam-head .nm { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cam-head .st { font-size: 11px; color: var(--muted); }
@@ -131,7 +131,7 @@ body.tab-settings #img-canvas { cursor: grab; }
 .annot-frames { padding-right: 8px; margin-right: 4px; border-right: 1px solid var(--line); }
 #preview-bar.cmp.ab .ab-only:not(.fade-tools) { display: none; }
 #frame-cmp select { max-width: 160px; }
-#viewport { position: relative; min-height: 200px; background: #0b0d12; overflow: hidden; }
+#viewport { position: relative; min-height: 200px; container-type: inline-size; background: #0b0d12; overflow: hidden; }
 body.tab-lines #viewport { border-left: 1px solid var(--line); }
 #gl, #overlay { position: absolute; inset: 0; width: 100%; height: 100%; }
 #overlay { pointer-events: none; }
@@ -146,7 +146,10 @@ body.tab-lines #viewport { border-left: 1px solid var(--line); }
 /* full screen: the Fullscreen API where it works, else the element covers the window */
 #work:fullscreen, #viewport:fullscreen { width: 100vw; height: 100vh; background: var(--bg); }
 .maxed { position: fixed !important; inset: 0; z-index: 40; background: var(--bg); }
-.layout-switch { position: absolute; right: 8px; top: 8px; display: flex; gap: 2px; }
+.layout-switch { position: absolute; right: 8px; top: 8px; display: flex; gap: 2px; flex-wrap: wrap; justify-content: flex-end; max-width: calc(100% - 16px); }
+/* a narrow view: the pane titles go below the view buttons instead of under them */
+@container (max-width: 620px) { .pane-title { top: 36px; } }
+@container (max-width: 400px) { .pane-title { top: 62px; } }
 .layout-switch button { padding: 2px 8px; font-size: 11.5px; background: #0f131acc; }
 .layout-switch button.on { background: #17405a; border-color: #1f5d82; }
 #btn-fit { margin-left: 6px; }
@@ -165,6 +168,7 @@ body.tab-lines #viewport { border-left: 1px solid var(--line); }
 body.tab-settings #annot { border-left: 1px solid var(--line); }
 .annot-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 8px; padding: 5px 8px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .tabs { display: flex; gap: 3px; flex: none; }
+#cam-tabs { flex: 0 1 auto; flex-wrap: wrap; }
 .tabs button { padding: 3px 9px; font-size: 12px; display: flex; gap: 6px; align-items: center; white-space: nowrap; }
 .tabs button i { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
 .tabs button.on { background: #233044; border-color: #46577a; }
@@ -244,7 +248,13 @@ dialog#help .close { position: absolute; right: 12px; top: 10px; font-size: 16px
   .actions { flex-wrap: wrap; }
   main { flex-direction: column; height: auto; }
   #sidebar { width: auto; border-right: 0; }
-  #work { height: 140vh; }
+  #work { flex: none; height: auto; }
+  body.tab-preview #work { grid-template: "pbar" auto "view" 75vh / 1fr; }
+  body.tab-lines #work { grid-template: "annot" 80vh "view" 50vh "groups" auto / 1fr; }
+  body.tab-align #work { grid-template: "view" 55vh "results" auto / 1fr; }
+  body.tab-settings #work { grid-template: "settings" auto "annot" 80vh / 1fr; }
+  body.tab-lines #viewport { border-left: 0; }
+  #sidebar { max-height: 45vh; }
   #bottom { flex-direction: column; }
   #results { max-width: none; border-left: 0; border-top: 1px solid var(--line); }
 }
@@ -482,5 +492,6 @@ button.big { padding: 9px 16px; font-size: 14px; border-radius: 8px; }
 @media (max-width: 900px) {
   .hero, .load-grid, .mc-grid { grid-template-columns: 1fr; }
   .steps { grid-template-columns: 1fr 1fr; }
+  .demo-cards { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
   body.tab-data #work { height: auto; }
 }
