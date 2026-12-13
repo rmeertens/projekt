@@ -50,11 +50,12 @@ function solve(A, b) {
  * free:  { yaw: true, pitch: true, ... } which nudges may change
  * frameOf: line -> rig->world pose {R, t} of the line's frame (sequences), or null
  *          (a line whose frame is unknown is skipped: return undefined)
+ * heights: Map(label -> metres above the ground) from estimateHeights, or null
  * returns { ok, message, nudges: Map(index -> nudge), before, after, pairs, iterations, unconnected }
  */
 // farD: distance (m) at which a point's residual counts half (its tolerance doubles; see
 // rangeScale in camera.js), so far lines act as softer priors; 0 = every point the same
-export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null, farD = 0 }) {
+export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, maxIter = 60, frameOf = () => null, farD = 0, heights = null }) {
   const freeKeys = PARAMS.filter((k) => free[k]);
   if (!freeKeys.length) return { ok: false, message: 'Select at least one parameter to optimise.' };
   const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
@@ -65,7 +66,10 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
     const F = frameOf(l);
     if (i == null || F === undefined) continue;
     const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = l.pt ? ra : unprojectCam(cams[i].cam, l.b[0], l.b[1]);
-    if (ra && rb) obs.push({ cam: i, label: l.label, ra, rb, F, gz: groundFor(F, groundZ).z, pt: !!l.pt }); // the frame's ground (see camera.js)
+    if (ra && rb) {
+      const z0 = groundFor(F, groundZ).z, h = heights?.get(l.label) || 0;
+      obs.push({ cam: i, label: l.label, ra, rb, F, gz: h ? (x, y) => z0(x, y) + h : z0, pt: !!l.pt }); // the frame's ground (see camera.js), raised to the label's height
+    }
   }
   const byLabel = new Map();
   for (const o of obs) { if (!byLabel.has(o.label)) byLabel.set(o.label, []); byLabel.get(o.label).push(o); }
@@ -189,4 +193,69 @@ export function autoCalibrate({ cams, lines, groundZ = 0, free, huber = 0.1, max
   }
   // per-camera residual after optimisation
   return { ok: true, nudges, before, after: rms(residuals(x, true)), pairs: pairs.length, residuals: nData, iterations: it, unconnected, moved: movable.map((i) => cams[i].cam.name) };
+}
+
+// ---------------------------------------------------------------- heights by triangulation
+// A label seen from several positions (other cameras, other frames) gives its own height:
+// projected onto the ground, something above the road lands further from each camera, at a
+// different spot per view; at its true height the views meet. Per label a 1D robust fit of the
+// height h above the ground (the same residuals as autoCalibrate) with a prior at h = 0:
+// it stays on the road unless at least `minViews` views agree on another height, the fit
+// pins it to `maxSigma` m and the views then meet (`maxRms` m, and under `minDrop` of what h = 0 leaves).
+// poseOf(line) -> { R, C } world pose of the line's camera in its frame; groundOf(line) -> z(x, y)
+// returns Map(label -> { h, sigma, views })   (only labels that are off the ground)
+export function estimateHeights({ lines, cams, poseOf, groundOf, farD = 0, noise = 0.03, prior = 0.3, huber = 0.1, minViews = 3, minBase = 0.5, maxSigma = 0.05, minGain = 9, maxRms = 0.06, minDrop = 0.6, range = [-0.5, 3] }) {
+  const idxOf = new Map(cams.map((c, i) => [c.cam.name, i]));
+  const by = new Map();
+  for (const l of lines) {
+    const i = idxOf.get(l.camera);
+    if (i == null) continue;
+    const p = poseOf(l), z = p && groundOf(l);
+    if (!p || !z) continue;
+    const ra = unprojectCam(cams[i].cam, l.a[0], l.a[1]), rb = l.pt ? ra : unprojectCam(cams[i].cam, l.b[0], l.b[1]);
+    if (!ra || !rb) continue;
+    if (!by.has(l.label)) by.set(l.label, []);
+    by.get(l.label).push({ p, z, ra, rb, pt: !!l.pt });
+  }
+  let ss = 0, nn = 0; // squared residuals of the last cost() call
+  const hub0 = (v) => { const a = Math.abs(v); return a <= huber ? v * v : 2 * huber * a - huber * huber; };
+  const out = new Map();
+  for (const [label, L] of by) {
+    if (L.length < minViews) continue;
+    let base = 0;
+    for (const A of L) for (const B of L) base = Math.max(base, Math.hypot(A.p.C[0] - B.p.C[0], A.p.C[1] - B.p.C[1], A.p.C[2] - B.p.C[2]));
+    if (base < minBase) continue;
+    const cost = (h) => {
+      const G = L.map((o) => { const z = h ? (x, y) => o.z(x, y) + h : o.z; const a = groundPoint(o.ra, o.p.R, o.p.C, z); return [a, o.pt ? a : groundPoint(o.rb, o.p.R, o.p.C, z)]; });
+      let s = 0;
+      ss = 0; nn = 0;
+      const hub = (v) => { ss += v * v; nn++; return hub0(v); };
+      for (let p = 0; p < L.length; p++) for (let q = p + 1; q < L.length; q++) {
+        const [a0, a1] = G[p], [b0, b1] = G[q], A = L[p], B = L[q];
+        if (!a0 || !a1 || !b0 || !b1) { s += 4 * hub(1); continue; }
+        const w = (pt) => 1 / pairScale(Math.hypot(pt[0] - A.p.C[0], pt[1] - A.p.C[1]), Math.hypot(pt[0] - B.p.C[0], pt[1] - B.p.C[1]), farD);
+        if (A.pt && B.pt) { const k = w(a0); s += hub((b0[0] - a0[0]) * k) + hub((b0[1] - a0[1]) * k); }
+        else if (A.pt) s += hub(sdist(a0, b0, b1) * w(a0));
+        else if (B.pt) s += hub(sdist(b0, a0, a1) * w(b0));
+        else s += hub(sdist(b0, a0, a1) * w(b0)) + hub(sdist(b1, a0, a1) * w(b1)) + hub(sdist(a0, b0, b1) * w(a0)) + hub(sdist(a1, b0, b1) * w(a1));
+      }
+      // every view is in views - 1 pairs: scale so the sum counts each view once
+      return (s * 2) / (L.length * noise * noise) + (h * h) / (prior * prior);
+    };
+    const c0 = cost(0), rms0 = Math.sqrt(ss / Math.max(1, nn));
+    let bh = 0, bc = c0;
+    for (let h = range[0]; h <= range[1] + 1e-9; h += 0.05) { const c = cost(h); if (c < bc) { bc = c; bh = h; } }
+    if (bh === 0) continue;
+    for (let st = 0.025; st > 0.002; st /= 2) for (const h of [bh - st, bh + st]) { const c = cost(h); if (c < bc) { bc = c; bh = h; } }
+    cost(bh);
+    const rms = Math.sqrt(ss / Math.max(1, nn));
+    // the views have to meet at that height, and clearly better than on the road: a wrong
+    // camera pose also looks like height, but then they do not meet anywhere
+    if (rms > maxRms || rms > minDrop * rms0) continue;
+    const curv = (cost(bh + 0.05) + cost(bh - 0.05) - 2 * bc) / 0.0025;
+    const sigma = curv > 0 ? Math.sqrt(2 / curv) : Infinity;
+    if (sigma > maxSigma || c0 - bc < minGain || Math.abs(bh) < 2 * sigma) continue;
+    out.set(label, { h: Math.round(bh * 1000) / 1000, sigma, views: L.length });
+  }
+  return out;
 }

@@ -327,6 +327,7 @@
                     Your own lines are kept and used too; earlier <i>auto</i> lines are replaced. A camera whose correction would exceed 5° or 0.5 m is put back and left alone: such jumps come from wrongly paired lines.</p>
                     <label class="cal-tol" title="How far apart (m) the same line may land in two cameras to still be paired; the first round uses this, later rounds half and a quarter">first round pairs lines ≤ <input id="set-match-tol" class="match-tol" type="number" value="0.4" min="0.05" step="0.05"> m apart</label>
                     <label class="cal-tol" title="Auto-align also matches ground points in every round"><input id="set-align-points" type="checkbox"> Auto-align uses points too</label>
+                    <label class="cal-tol" title="A line or point seen from three or more positions (other cameras, other frames) is placed at the height where those views meet instead of on the road, when that clearly fits better. It starts on the road and stays there without that evidence."><input id="set-heights" type="checkbox" checked> Estimate heights of lines and points (3D)</label>
                   </details>
                 </div>
               </div>

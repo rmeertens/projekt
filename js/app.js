@@ -3,10 +3,10 @@ import { OrbitControls } from '../vendor/OrbitControls.js';
 import {
   parseCalibration, fitToImage, applyNudge, isNudged, bodyRPYdeg, correctedCalibration, calibCameraList,
   worldToPixel, pixelToGround, segmentCurve, compareSegments, inImage, unprojectCam, projectCam, M3, poseInFrame,
-  groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround, pairScale,
+  groundOpts, setGroundPath, groundFor, groundOf, onGround, rayToGround, pixelRayWorld, pairScale,
 } from './camera.js';
 import { imageRGBA, luminance, groundRaster, edgePoints, detectLines, matchSegments, edgeCandidates, snapToEdge, refineInImage } from './lines.js';
-import { autoCalibrate, PARAMS } from './optimize.js';
+import { autoCalibrate, estimateHeights, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
@@ -48,7 +48,7 @@ const state = {
   settings: {
     blend: 'average', camA: 0, camB: 1, checker: 1, maxRange: 15, groundZ: 0, groundMode: 'auto', up: 'x', gridStep: 1,
     grid: true, imgGrid: false, frustums: true, labels: true, previewLines: true, thrAngle: 1, thrDist: 0.05, farD: 10, layout: 'split',
-    imgMode: 'raw', rectFov: 160, matchTol: 0.4, alignPoints: false, maxPoints: 150, snap: true, fade: 0.5, showDet: false,
+    imgMode: 'raw', rectFov: 160, matchTol: 0.4, alignPoints: false, heights: true, maxPoints: 150, snap: true, fade: 0.5, showDet: false,
     det: null, // line detection parameters, see DET_FIELDS
   },
   tab: 'preview',
@@ -492,10 +492,33 @@ function groundSeg(line) {
   const c = camByName(line.camera), k = frameIdx(line);
   if (!c || k < 0) return null;
   const cam = camAt(c, k);
-  const g = state.settings.groundZ;
+  const g = state.settings.groundZ, h = heightOf(line.label);
+  if (h) { // raised off the road (see refreshHeights): where its rays meet the ground lifted by h
+    const z0 = groundOf(cam, g).z, z = (x, y) => z0(x, y) + h;
+    const da = pixelRayWorld(cam, line.a[0], line.a[1]), db = pixelRayWorld(cam, line.b[0], line.b[1]);
+    const A = da && rayToGround(cam.C, da, z), B = db && rayToGround(cam.C, db, z);
+    return A && B ? [A, B] : null;
+  }
   const A = pixelToGround(cam, line.a[0], line.a[1], g);
   const B = pixelToGround(cam, line.b[0], line.b[1], g);
   return A && B ? [A, B] : null;
+}
+
+// ---- heights: a label seen from three or more positions gets its own height above the road
+// by triangulation (estimateHeights in optimize.js; the road, height 0, is the prior). Kept in
+// step with the lines and cameras by updateResults; everything that places a line on the
+// ground goes through groundSeg, so the views, the Align check and Auto-calibrate all use it.
+let heights = new Map(), heightsHold = false, heightsTimer = 0;
+const heightOf = (label) => heights.get(label)?.h || 0;
+function refreshHeights() {
+  if (!state.settings.heights) { heights = new Map(); return; }
+  const g = state.settings.groundZ, posed = new Map();
+  const at = (l) => { // the line's camera in its frame
+    const k = frameIdx(l), key = `${l.camera}|${k}`;
+    if (!posed.has(key)) { const c = camByName(l.camera); posed.set(key, c && k >= 0 ? camAt(c, k) : null); }
+    return posed.get(key);
+  };
+  heights = estimateHeights({ lines: shownLines(), cams: state.cams, poseOf: at, groundOf: (l) => groundOf(at(l), g).z, farD: state.settings.farD });
 }
 
 function labelsInOrder() {
@@ -1398,7 +1421,11 @@ let movedTimer = null;
 function onCameraMoved() {
   refreshMaterial();
   rebuildFrustums();
+  // with many lines the heights are worked out again once the camera stops moving
+  heightsHold = state.settings.heights && state.lines.length > 300;
   updateResults();
+  clearTimeout(heightsTimer);
+  if (heightsHold) { heightsHold = false; heightsTimer = setTimeout(() => { updateResults(); drawImage(); requestRender(); }, 250); }
   drawImage();
   clearTimeout(movedTimer);
   movedTimer = setTimeout(() => { updateCamBadges(); if (state.cmpCalib) updateBlendUI(); }, 80);
@@ -2697,7 +2724,8 @@ const freeParams = () => Object.fromEntries(PARAMS.map((k) => [k, $(`opt-${k}`).
 function calibrateOnce() {
   // the line's frame pose (that camera's own pose when the frame has per-camera poses)
   const frameOf = (l) => { const k = frameIdx(l), f = state.frames[k]; return k < 0 ? undefined : f.implicit ? null : f.cams?.[l.camera] || f; };
-  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD });
+  clearTimeout(heightsTimer); refreshHeights(); // heights at the cameras' current poses
+  const res = autoCalibrate({ cams: state.cams, lines: shownLines(), groundZ: state.settings.groundZ, free: freeParams(), frameOf, farD: state.settings.farD, heights: new Map([...heights].map(([k, v]) => [k, v.h])) });
   if (res.unconnected) res.unconnected = res.unconnected.filter((n) => camByName(n)?.visible); // hidden ones are simply left alone
   if (!res.ok) return res;
   for (const [i, n] of res.nudges) { state.cams[i].cam.nudge = n; applyNudge(state.cams[i].cam); }
@@ -3215,8 +3243,10 @@ $('btn-undo-tex').addEventListener('click', () => {
 });
 
 // ---------------------------------------------------------------- results table
+const hTag = (label) => { const h = heightOf(label); return h ? ` <small class="na" title="Height above the road, triangulated">${h < 0 ? '−' : '+'}${Math.abs(h * 100).toFixed(0)} cm</small>` : ''; };
 function fmt(v, d) { return v == null ? '—' : v.toFixed(d); }
 function updateResults() {
+  if (!heightsHold) refreshHeights();
   lastResults = computeResults();
   const el = $('results-body');
   renderGroups();
@@ -3230,21 +3260,25 @@ function updateResults() {
   const measured = pairs.filter((p) => p.m);
   const nPass = measured.filter((p) => p.pass).length;
   let html = `<div class="summary">${measured.length ? `<span class="${nPass === measured.length ? 'pass' : 'fail'}">${nPass} / ${measured.length}</span> camera pairs within ${state.settings.thrAngle}° and ${state.settings.thrDist} m${state.settings.farD > 0 ? ` (×2 at ${state.settings.farD} m away)` : ''}` : 'No comparable pairs yet.'}</div>`;
+  if (heights.size) {
+    const hs = [...heights.values()].map((v) => v.h * 100), cm = (v) => `${v < 0 ? '−' : '+'}${Math.abs(v).toFixed(0)}`;
+    html += `<div class="summary heights" title="Seen from three or more positions, these line up better at their own height than on the road. Switch off under Auto-align's options.">${heights.size} of ${lastResults.length} labels are placed off the road, ${cm(Math.min(...hs))} to ${cm(Math.max(...hs))} cm (triangulated)</div>`;
+  }
   html += '<table><thead><tr><th>Label</th><th>Cameras</th><th title="Angle between the projected lines">Δ angle</th><th title="Mean / max perpendicular distance between the projected lines">Offset mean / max</th><th></th></tr></thead><tbody>';
   for (const r of lastResults) {
     const sel = state.selectedLabel === r.label ? ' class="sel"' : '';
     if (!r.pairs.length) {
       const only = r.segs[0]?.line;
-      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td><span class="sw" style="background:${colorOf(only?.camera)}"></span>${esc(only ? lineTag(only) : '?')} only</td><td class="na" colspan="3">mark it in another camera</td></tr>`;
+      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}${hTag(r.label)}</td><td><span class="sw" style="background:${colorOf(only?.camera)}"></span>${esc(only ? lineTag(only) : '?')} only</td><td class="na" colspan="3">mark it in another camera</td></tr>`;
       continue;
     }
     for (const p of r.pairs) {
       const cams = `<span class="sw" style="background:${colorOf(p.ca)}"></span>${esc(p.a)} ↔ <span class="sw" style="background:${colorOf(p.cb)}"></span>${esc(p.b)}`;
       if (!p.m) {
-        html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td class="na" colspan="3">${p.noGround ? 'a point does not hit the ground' : 'degenerate'}</td></tr>`;
+        html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}${hTag(r.label)}</td><td>${cams}</td><td class="na" colspan="3">${p.noGround ? 'a point does not hit the ground' : 'degenerate'}</td></tr>`;
         continue;
       }
-      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}</td><td>${cams}</td><td>${p.m.point ? '<span class="na" title="A ground point: only its distance counts">·</span>' : `${fmt(p.m.angle, 2)}°`}</td><td title="Allowed: ${fmt(p.tol * 100, 1)} cm (the lines' distance from their cameras)">${p.m.point ? fmt(p.m.maxDist * 100, 1) : `${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)}`} cm${p.tol > state.settings.thrDist * 1.05 ? ` <span class="tol">≤ ${fmt(p.tol * 100, 0)}</span>` : ''}</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
+      html += `<tr data-label="${esc(r.label)}"${sel}><td>${esc(r.label)}${hTag(r.label)}</td><td>${cams}</td><td>${p.m.point ? '<span class="na" title="A ground point: only its distance counts">·</span>' : `${fmt(p.m.angle, 2)}°`}</td><td title="Allowed: ${fmt(p.tol * 100, 1)} cm (the lines' distance from their cameras)">${p.m.point ? fmt(p.m.maxDist * 100, 1) : `${fmt(p.m.meanDist * 100, 1)} / ${fmt(p.m.maxDist * 100, 1)}`} cm${p.tol > state.settings.thrDist * 1.05 ? ` <span class="tol">≤ ${fmt(p.tol * 100, 0)}</span>` : ''}</td><td class="${p.pass ? 'pass' : 'fail'}">${p.pass ? '✓' : '✗'}</td></tr>`;
     }
   }
   html += '</tbody></table>';
@@ -3295,6 +3329,8 @@ bindSetting('set-thr-angle', 'thrAngle', (v) => +v, () => { updateResults(); req
 bindSetting('set-thr-dist', 'thrDist', (v) => +v, () => { updateResults(); requestRender(); });
 bindSetting('set-far-d', 'farD', (v) => Math.max(0, +v || 0), () => { updateResults(); requestRender(); });
 bindSetting('set-align-points', 'alignPoints', (v) => v, () => {});
+bindSetting('set-heights', 'heights', (v) => v, () => { updateResults(); drawImage(); requestRender(); });
+$('set-heights').checked = state.settings.heights !== false;
 $('set-align-points').checked = !!state.settings.alignPoints;
 // the match tolerance has an input in the Align tab and one in Settings: keep them in step
 for (const el of document.querySelectorAll('input.match-tol')) {
@@ -4223,7 +4259,7 @@ window.addEventListener('hashchange', () => { if (new URLSearchParams(location.h
 // debugging handle
 window.projekt = {
   state, render: requestRender, buildBundle, encodeBundle, decodeBundle,
-  viewCam, rawToView, setTool, groundKind: () => groundMat.userData.kind, groundSeg: (l) => groundSeg(l),
+  viewCam, rawToView, setTool, groundKind: () => groundMat.userData.kind, groundSeg: (l) => groundSeg(l), heights: () => heights,
   setNudge: (i, n) => { Object.assign(state.cams[i].cam.nudge, n); applyNudge(state.cams[i].cam); onCameraMoved(); renderCamList(); },
   setDet: (o) => { Object.assign(state.settings.det, o); segCache.clear(); saveDet(); drawImage(); }, // (segment options only)
   detectedSegments: (i, k) => detectedSegments(state.cams[i], k),
