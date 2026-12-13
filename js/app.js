@@ -2522,7 +2522,7 @@ function detection(c, k = state.frame) {
   if (hit && hit.key === key && hit.source === im.source) return hit.P;
   const raster = groundRaster(cam, luminance(im.source), { range, cell: det.cell, groundZ: state.settings.groundZ, minPx: det.minPx });
   const P = edgePoints(raster, { minThr: det.minThr });
-  detCache.set(slot, { key, source: im.source, P });
+  detCache.set(slot, { key, source: im.source, P, raster });
   return P;
 }
 // ground-point candidates of one camera for the chosen detector (cached with its edge points);
@@ -2580,7 +2580,8 @@ function proposeLines(tol, max = Infinity) {
   // (pairing keeps one distance tolerance at every range: widening it for far segments let wrong
   // pairs in on real data, which then turned weakly constrained cameras)
   const segsPerCam = usable.map(({ c, k }) => detectedSegments(c, k));
-  const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0, maxGroups: max, centres: usable.map(({ c, k }) => camAt(c, k).C), camOf: usable.map(({ c }) => state.cams.indexOf(c)) });
+  const groups = matchSegments(segsPerCam, { angTol: det.angTol, distTol: tol, gapTol: 1.0, maxGroups: max, centres: usable.map(({ c, k }) => camAt(c, k).C), camOf: usable.map(({ c }) => state.cams.indexOf(c)),
+    rasters: usable.map(({ c, k }) => (detection(c, k), detCache.get(`${c.cam.name}@${k}`)?.raster)) });
   state.lines = state.lines.filter((l) => !l.label.startsWith(AUTO_PREFIX));
   const g = state.settings.groundZ;
   let k = 1;

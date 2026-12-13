@@ -794,7 +794,60 @@ export function uprightGroup(group, centres, { deg = 2.5, base = 1 } = {}) {
 // centres (optional): per camera index its position [x, y, …]; groups that are an upright edge
 // rather than paint (uprightGroup) are then left out. The groups come most useful first (rankGroups),
 // at most maxGroups of them.
-export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 1.0, ratio = 0.6, centres = null, camOf = null, maxGroups = Infinity } = {}) {
+// Do s and o lie on the same edge of the paint? A stripe has two edges, and next to it there may
+// be another stripe (a double line, a stop line before a crosswalk): an edge of the same polarity a
+// stripe further would pair just as well. So the brightness across the line (mean along the part
+// both see, from -H to H across) is compared between the two rasters: shifted by the offset
+// between the two edges it must match about as well as at its best shift. False only when
+// another shift clearly matches better; too little to compare counts as fine.
+export function sameEdge(s, o, rs, ro, { reach = 0.4, minNcc = 0.5, gain = 0.15 } = {}) {
+  if (!rs || !ro) return true;
+  const dx = s.b[0] - s.a[0], dy = s.b[1] - s.a[1], L = Math.hypot(dx, dy), ux = dx / L, uy = dy / L;
+  const t = (p) => (p[0] - s.a[0]) * ux + (p[1] - s.a[1]) * uy, off = (p) => -(p[0] - s.a[0]) * uy + (p[1] - s.a[1]) * ux;
+  const ta = t(o.a), tb = t(o.b), lo = Math.max(0, Math.min(ta, tb)), hi = Math.min(L, Math.max(ta, tb));
+  if (hi - lo < 0.3) return true;
+  const f = ((lo + hi) / 2 - ta) / (tb - ta || 1), e = off(o.a) + (off(o.b) - off(o.a)) * f; // o's offset from s
+  const step = Math.max(rs.cell, ro.cell), nS = Math.round(reach / step), H = nS + Math.ceil(0.5 / step), n = 2 * H + 1;
+  const K = Math.max(4, Math.min(24, Math.round((hi - lo) / (2 * step))));
+  const at = (r, x, y) => {
+    const i = Math.floor((x - r.x0) / r.cell), j = Math.floor((y - r.y0) / r.cell);
+    return i < 0 || j < 0 || i >= r.n || j >= r.n ? NaN : r.val[j * r.n + i];
+  };
+  const prof = (r) => {
+    const out = new Float64Array(n);
+    for (let q = 0; q < n; q++) {
+      let sum = 0, c = 0;
+      for (let k = 0; k < K; k++) {
+        const tt = lo + ((k + 0.5) / K) * (hi - lo), u = (q - H) * step;
+        const v = at(r, s.a[0] + ux * tt - uy * u, s.a[1] + uy * tt + ux * u);
+        if (v === v) { sum += v; c++; }
+      }
+      out[q] = c >= K / 2 ? sum / c : NaN;
+    }
+    return out;
+  };
+  const ps = prof(rs), po = prof(ro);
+  const ncc = (d) => { // ps[q] against po[q + d]
+    let m = 0, sa = 0, sb = 0, saa = 0, sbb = 0, sab = 0;
+    for (let q = 0; q < n; q++) {
+      const a = ps[q], b = po[q + d];
+      if (a !== a || b !== b) continue;
+      m++; sa += a; sb += b; saa += a * a; sbb += b * b; sab += a * b;
+    }
+    if (m < Math.max(8, 0.6 * n)) return NaN;
+    const va = saa - sa * sa / m, vb = sbb - sb * sb / m;
+    return va < 1e-6 || vb < 1e-6 ? NaN : (sab - sa * sb / m) / Math.sqrt(va * vb);
+  };
+  const de = Math.round(e / step);
+  let here = -Infinity;
+  for (const d of [de - 1, de, de + 1]) { const v = ncc(d); if (v > here) here = v; }
+  if (here === -Infinity) return true;
+  let best = -Infinity, bd = de;
+  for (let d = -nS; d <= nS; d++) { const v = ncc(d); if (v > best) { best = v; bd = d; } }
+  return !(best >= minNcc && best - here > gain && Math.abs(bd - de) * step > Math.max(0.06, 2 * step));
+}
+
+export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 1.0, ratio = 0.6, centres = null, camOf = null, maxGroups = Infinity, rasters = null } = {}) {
   const all = [];
   segsPerCam.forEach((segs, c) => segs.forEach((s) => all.push({ ...s, cam: c, used: false })));
   for (let c = 0; c < segsPerCam.length; c++) { const mine = all.filter((s) => s.cam === c); if (mine.length && mine[0].n) for (const s of paintStripes(mine)) s.painted = true; }
@@ -830,8 +883,9 @@ export function matchSegments(segsPerCam, { angTol = 4, distTol = 0.4, gapTol = 
       const ok = (r) => r.angle <= angTol && r.dist <= distTol && r.gap <= gapTol && r.samePol;
       const cands = near(s, c)
         .map((o) => ({ o, r: relation(s, o) }))
-        // must agree with the seed and with every camera already in the group
-        .filter(({ o, r }) => ok(r) && [...g.values()].every((m) => m === s || ok(relation(m, o))))
+        // must agree with the seed and with every camera already in the group, on the same edge of the paint
+        .filter(({ o, r }) => ok(r) && [...g.values()].every((m) => m === s || ok(relation(m, o)))
+          && (!rasters || [...g.values()].every((m) => sameEdge(m, o, rasters[m.cam], rasters[c], { reach: distTol }))))
         .map((x) => ({ ...x, score: x.r.dist / distTol + x.r.angle / angTol }))
         .sort((p, q) => p.score - q.score);
       if (!cands.length) continue;

@@ -46,7 +46,7 @@ function jobLines(m) {
     if (hit.segKey !== key) { hit.segs = detectLines(hit.P, d.seg); hit.segKey = key; }
     return hit.segs;
   });
-  const groups = matchSegments(segsPer, { ...m.match, centres: m.slots.map((sl) => sl.cam.C) });
+  const groups = matchSegments(segsPer, { ...m.match, centres: m.slots.map((sl) => sl.cam.C), rasters: m.slots.map((s) => slotOf(s, m.raster).raster) });
   const lines = [];
   let n = 1;
   for (const group of groups) {
