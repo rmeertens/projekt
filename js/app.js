@@ -1547,6 +1547,48 @@ function sampleGroundInto(cam, A, B, n) {
 }
 
 // curve of a stored (raw-pixel) line in view coordinates
+// A line's end may lie outside the image, up to one image size past the border, where the camera
+// model still maps that pixel to a ray and back and that ray meets the ground: a long straight line then shows on the ground
+// where it would run beyond what the camera sees.
+const edgeM = (cam) => Math.max(cam.width, cam.height);
+function okEnd(cam, p) {
+  if (!p || !inImage(cam, p, edgeM(cam))) return false;
+  if (inImage(cam, p, 1)) return true;
+  const r = unprojectCam(cam, p[0], p[1]), q = r && projectCam(cam, r);
+  return !!q && Math.hypot(q[0] - p[0], q[1] - p[1]) < 1 && !!pixelToGround(cam, p[0], p[1], state.settings.groundZ);
+}
+// Pixel ends of the ground segment `seg` stretched along its own direction to span A..B (`want`
+// says per side whether to stretch), each as far out as okEnd allows and the pixel maps back to
+// that ground point. null if an end has no pixel.
+function stretchedEnds(cam, seg, A, B, want = [true, true]) {
+  const d = [seg[1][0] - seg[0][0], seg[1][1] - seg[0][1]], L2 = d[0] * d[0] + d[1] * d[1];
+  if (L2 < 1e-9) return null;
+  const tOf = (P) => ((P[0] - seg[0][0]) * d[0] + (P[1] - seg[0][1]) * d[1]) / L2;
+  const tA = tOf(A), tB = tOf(B), g = state.settings.groundZ;
+  const end = (tIn, tOut) => {
+    for (let k = 0; k <= 40; k++) {
+      const t = tOut + ((tIn - tOut) * k) / 40, x = seg[0][0] + d[0] * t, y = seg[0][1] + d[1] * t;
+      const px = worldToPixel(cam, gp(cam, x, y));
+      if (k === 40) return px;
+      const G = okEnd(cam, px) && pixelToGround(cam, px[0], px[1], g);
+      if (G && Math.hypot(G[0] - x, G[1] - y) < 0.02) return px;
+    }
+    return null;
+  };
+  const a = end(0, want[0] ? Math.min(0, tA, tB) : 0), b = end(1, want[1] ? Math.max(1, tA, tB) : 1);
+  return a && b ? [a, b] : null;
+}
+// view point nearest to `to` on the way from `from` that is a valid line end (a wide lens maps
+// only so far past its border)
+function fitEnd(c, v, from, to) {
+  const ok = (q) => okEnd(c.cam, viewToRaw(c, v, q));
+  if (ok(to)) return to;
+  const at = (t) => [from[0] + (to[0] - from[0]) * t, from[1] + (to[1] - from[1]) * t];
+  if (!ok(from)) return to;
+  let lo = 0, hi = 1;
+  for (let i = 0; i < 20; i++) { const m = (lo + hi) / 2; if (ok(at(m))) lo = m; else hi = m; }
+  return at(lo);
+}
 function lineInView(c, v, l) {
   const A = rawToView(c, v, l.a), B = rawToView(c, v, l.b);
   if (!A || !B) return null;
@@ -1584,6 +1626,7 @@ function drawImageInner() {
   const [ix0, iy0] = toScr([0, 0]), [ix1, iy1] = toScr([v.width, v.height]);
   ctx.beginPath(); ctx.rect(ix0, iy0, ix1 - ix0, iy1 - iy0); ctx.clip();
   const g = state.settings.groundZ;
+  const unclip = () => { ctx.restore(); ctx.save(); }; // lines may end outside the image
 
   // ground grid reprojected
   if (state.settings.imgGrid) {
@@ -1656,6 +1699,7 @@ function drawImageInner() {
   }
 
   // own lines
+  unclip();
   for (const l of detOnly ? [] : state.lines) {
     if (!isActiveSlot(l)) continue;
     const lv = lineInView(c, v, l);
@@ -1771,7 +1815,7 @@ function evPos(e) { const r = imgCanvas.getBoundingClientRect(); return [e.clien
 // ---- line tools: select (box selection), draw, erase
 const TOOL_HINTS = {
   select: '<b>Select</b>: click a line to select it · drag a box around lines to select several (Shift adds / Shift-click toggles) · drag a selected line to move it, its end handles to adjust it · Del deletes, Esc deselects · wheel zooms, right-drag pans, double-click fits · R: raw / rectified · V / D / E switch tools.',
-  draw: "<b>Draw</b>: drag along a painted ground line to add it; every drag adds the next line (it gets the label of another camera's line on the same paint, else a new one) · click a line to select it, then click another camera's dashed line to pair them · drag the selected line's end handles to adjust, Alt-drag to move · ⌘Z / Ctrl+Z undoes · wheel zooms, right-drag pans, double-click fits · R: raw / rectified · V / D / E switch tools.",
+  draw: "<b>Draw</b>: drag along a painted ground line to add it (also past the image border, to show where a long straight line runs on); every drag adds the next line (it gets the label of another camera's line on the same paint, else a new one) · click a line to select it, then click another camera's dashed line to pair them · drag the selected line's end handles to adjust, Alt-drag to move · ⌘Z / Ctrl+Z undoes · wheel zooms, right-drag pans, double-click fits · R: raw / rectified · V / D / E switch tools.",
   erase: '<b>Erase</b>: click a line, or drag across several, to delete them from this camera · ⌘Z / Ctrl+Z brings them back · wheel zooms, right-drag pans · V / D / E switch tools.',
 };
 function setTool(tool) {
@@ -1862,12 +1906,15 @@ $('mb-snap').addEventListener('click', () => {
   onLinesChanged(true);
 });
 
-// view coordinate under the cursor -> raw pixel (clamped to the image), or null
+// view coordinate under the cursor, kept within one image size of the view's border
+function viewAt(v, x, y) {
+  const m = edgeM(v);
+  return toImg(x, y).map((val, i) => Math.max(-m, Math.min(val, (i ? v.height : v.width) + m)));
+}
+// view coordinate under the cursor -> raw pixel (may lie outside the image: okEnd), or null
 function rawAt(c, v, x, y) {
-  const q = toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? v.height : v.width)));
-  const p = viewToRaw(c, v, q);
-  if (!p || !inImage(c.cam, p, 1)) return null;
-  return [Math.max(0, Math.min(p[0], c.cam.width)), Math.max(0, Math.min(p[1], c.cam.height))];
+  const p = viewToRaw(c, v, viewAt(v, x, y));
+  return okEnd(c.cam, p) ? p : null;
 }
 
 imgCanvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -1912,7 +1959,7 @@ imgCanvas.addEventListener('pointerdown', (e) => {
   }
   const vw = viewCam(c);
   hideSameBar();
-  drag = { kind: 'draw', a: toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? vw.height : vw.width))), b: null, sx: x, sy: y, hit };
+  drag = { kind: 'draw', a: viewAt(vw, x, y), b: null, sx: x, sy: y, hit };
 });
 imgCanvas.addEventListener('pointermove', (e) => {
   const [x, y] = evPos(e);
@@ -1945,12 +1992,13 @@ imgCanvas.addEventListener('pointermove', (e) => {
   if (drag.kind === 'pan') { iview.ox = drag.ox + x - drag.x; iview.oy = drag.oy + y - drag.y; drawImage(); return; }
   const c = activeEntry(), v = viewCam(c);
   if (drag.kind === 'end') {
-    const p = rawAt(c, v, x, y);
-    if (p) { drag.line[drag.end] = p; onLinesChanged(false); }
+    const from = rawToView(c, v, drag.line[drag.end === 'a' ? 'b' : 'a']);
+    const p = from ? viewToRaw(c, v, fitEnd(c, v, from, viewAt(v, x, y))) : rawAt(c, v, x, y);
+    if (okEnd(c.cam, p)) { drag.line[drag.end] = p; onLinesChanged(false); }
     return;
   }
   if (drag.kind === 'draw' && Math.hypot(x - drag.sx, y - drag.sy) > 4) {
-    drag.b = toImg(x, y).map((val, i) => Math.max(0, Math.min(val, i ? v.height : v.width)));
+    drag.b = fitEnd(c, v, drag.a, viewAt(v, x, y));
     drawImage();
   }
 });
@@ -1971,7 +2019,7 @@ imgCanvas.addEventListener('pointerup', () => {
     if (d.b && !d.noDraw) {
       const c = activeEntry(), v = viewCam(c);
       const a = viewToRaw(c, v, d.a), b = viewToRaw(c, v, d.b);
-      if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) {
+      if (okEnd(c.cam, a) && okEnd(c.cam, b)) {
         // One drag = one new line; the label field then moves on to the next free label,
         // so the next drag adds another line instead of replacing this one. A label typed
         // or picked by hand is used as given (and replaces that label's line here).
@@ -2045,7 +2093,7 @@ function moveLine(line, a0, b0, dx, dy) {
   const c = camByName(line.camera), v = viewCam(c);
   if (!a0 || !b0) return;
   const a = viewToRaw(c, v, [a0[0] + dx, a0[1] + dy]), b = viewToRaw(c, v, [b0[0] + dx, b0[1] + dy]);
-  if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) { line.a = a; line.b = b; }
+  if (okEnd(c.cam, a) && okEnd(c.cam, b)) { line.a = a; line.b = b; }
 }
 // snap an image line to the nearest straight light/dark edge on the ground (this camera only)
 function snapLineInImage(c, line) {
@@ -2061,9 +2109,11 @@ function snapLineInImage(c, line) {
     const r0 = snapToEdge(c.cam, luminance(state.images.get(c.imageKey).source), P, A, B, cand, g, { searchM: state.settings.det.searchM });
     const vp = r0 && visiblePart(c, r0.a, r0.b, { range: false, minLen: 0.05 });
     if (!vp) continue;
-    const r = { a: vp[0], b: vp[1] };
-    const a = worldToPixel(c.cam, gp(c.cam, r.a[0], r.a[1])), b = worldToPixel(c.cam, gp(c.cam, r.b[0], r.b[1]));
-    if (a && b && inImage(c.cam, a, 1) && inImage(c.cam, b, 1)) { line.a = a; line.b = b; roundLine(line); return true; }
+    // the edge is found in the part the camera sees; an end drawn outside the image stays out there
+    const flip = (vp[1][0] - vp[0][0]) * (B[0] - A[0]) + (vp[1][1] - vp[0][1]) * (B[1] - A[1]) < 0;
+    const out = [!inImage(c.cam, line.a, 0), !inImage(c.cam, line.b, 0)];
+    const ends = stretchedEnds(c.cam, vp, A, B, flip ? [out[1], out[0]] : out);
+    if (ends && okEnd(c.cam, ends[0]) && okEnd(c.cam, ends[1])) { line.a = flip ? ends[1] : ends[0]; line.b = flip ? ends[0] : ends[1]; roundLine(line); return true; }
   }
   return false;
 }
@@ -2871,8 +2921,10 @@ function linesFromGround(A, B) {
       }
       if (!seg) { noPaint.push(c.cam.name); continue; }
     }
-    const a = worldToPixel(c.cam, gp(c.cam, seg[0][0], seg[0][1])), b = worldToPixel(c.cam, gp(c.cam, seg[1][0], seg[1][1]));
-    if (!a || !b) continue;
+    // "whole line": each camera keeps the full drawn length, also where it runs out of its image
+    const ends = stretchedEnds(c.cam, seg, A, B, $('bev-extend').checked ? [true, true] : [false, false]);
+    if (!ends) continue;
+    const [a, b] = ends;
     made.push({ camera: c.cam.name, label, a: a.map((v) => +v.toFixed(2)), b: b.map((v) => +v.toFixed(2)), ...(frameName() ? { frame: frameName() } : {}) });
   }
   if (!made.length) {
