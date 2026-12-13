@@ -11,6 +11,7 @@ import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeB
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
 import { matchGroundPoints } from './points.js';
+import { pointLists } from './xfeat.js';
 import { directAlign, polyMask } from './direct.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
@@ -60,6 +61,9 @@ const DET_FIELDS = [
   { key: 'method', label: 'Method', def: 'hough', options: [
     ['hough', 'Hough transform (oriented)'], ['lsd', 'Region growing (LSD-style)'], ['chains', 'Edge chains (EDLines-style)'], ['ransac', 'RANSAC'],
   ], help: 'How straight edges are found among the edge points of each camera\'s bird\'s-eye raster. Hough: every point votes for the lines through it; finds long, faint and dashed lines, can merge clutter into a line. Region growing: neighbouring pixels with the same gradient direction form a rectangle that must be densely filled; few false lines from texture. Edge chains: edge points are linked along each edge and split into straight pieces; follows edges exactly, fast. RANSAC: lines through random pairs of nearby edge points, best supported first; robust to clutter. All are followed by the same refinement in the image and matching.' },
+  { key: 'ptMethod', label: 'Ground points', def: 'hessian', options: [
+    ['shi', 'Shi-Tomasi corners'], ['harris', 'Harris corners'], ['foerstner', 'Förstner (corners, sub-cell)'], ['fast', 'FAST-9'], ['dog', 'Blobs (difference of Gaussians)'], ['sift', 'SIFT detector (scale-space extrema)'], ['hessian', 'Hessian blobs (SURF-style)'],
+  ], help: 'What Find points looks for in each camera\'s bird\'s-eye raster before matching it between cameras by how the ground around it looks. Shi-Tomasi and Harris: corners (paint corners, dash ends, cracks). Förstner: the same corners, moved to where the edges around them meet. FAST-9: corners and ends of thin marks, by brightness on a circle. Blobs: spots lighter or darker than their surroundings (studs, manholes, dash ends). SIFT detector: such spots at several sizes, without those on edges. Hessian blobs: the blob measure SURF is built on. XFeat: a small neural network (2024) that scores every cell as a keypoint; it downloads 14 MB the first time and runs on your machine. On the example sequences Hessian blobs gave the best camera calibration by a small margin; the others are within noise of each other.' },
   { key: 'stripes', label: 'Paint stripes only', def: false, help: 'Keep an edge only if an opposite edge runs parallel to it on its light side (the two sides of a painted line, a dash or a crosswalk bar). Drops shadow edges, kerbs, car outlines and patches of different asphalt.' },
   { key: 'stripeMax', label: 'Max. stripe width (m)', def: 0.6, step: 0.05, min: 0.08, max: 3, smin: 0.1, smax: 1.5, help: 'With Paint stripes only: the widest painted stripe (distance between its two edges) to accept.' },
   { key: 'cell', label: 'Ground cell (m)', def: 0.05, step: 0.005, min: 0.02, max: 0.25, smin: 0.02, smax: 0.2, log: true, help: 'Edges are searched in a bird\'s-eye raster of each camera with cells of this size. Smaller: finer but slower and noisier.' },
@@ -2591,10 +2595,10 @@ async function autoProposeLines() {
 // more cameras (or frames) see, matched by how the ground around them looks (js/points.js).
 // Stored like lines with a = b and pt: true, labelled 'pt 1', 'pt 2'…; replaced on every run.
 const PT_PREFIX = 'pt ';
-function proposePoints(tol) {
+async function proposePoints(tol) {
   const usable = usableSlots();
   const rasters = usable.map(({ c, k }) => detection(c, k)?.raster ?? null);
-  const groups = matchGroundPoints(rasters, { tol, maxGroups: state.settings.maxPoints, camOf: usable.map(({ c }) => state.cams.indexOf(c)) });
+  const groups = matchGroundPoints(rasters, { tol, maxGroups: state.settings.maxPoints, corners: { method: state.settings.det.ptMethod }, lists: await pointLists(rasters, { method: state.settings.det.ptMethod }), camOf: usable.map(({ c }) => state.cams.indexOf(c)) });
   state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX));
   let n = 1;
   for (const g of groups) {
@@ -2721,7 +2725,7 @@ async function proposeLinesAsync(tol, max = Infinity) {
 async function proposePointsAsync(tol) {
   return offPage(async () => {
     const w = await workerSlots();
-    const r = await workerCall({ ...w, op: 'points', prefix: PT_PREFIX, match: { tol, maxGroups: state.settings.maxPoints, camOf: w.slots.map((sl) => state.cams.indexOf(sl.c)) } });
+    const r = await workerCall({ ...w, op: 'points', prefix: PT_PREFIX, match: { tol, maxGroups: state.settings.maxPoints, corners: { method: state.settings.det.ptMethod }, camOf: w.slots.map((sl) => state.cams.indexOf(sl.c)) } });
     state.lines = state.lines.filter((l) => !l.label.startsWith(PT_PREFIX)).concat(r.lines);
     return { groups: r.groups };
   }, () => proposePoints(tol));

@@ -7,6 +7,7 @@
 import { groundRaster, edgePoints, detectLines, matchSegments, refineInImage } from './lines.js';
 import { directAlign, polyMask } from './direct.js';
 import { matchGroundPoints } from './points.js';
+import { pointLists } from './xfeat.js';
 import { autoCalibrate, estimateHeights } from './optimize.js';
 import { groundOpts, groundOf, groundFor, onGround, worldToPixel, inImage, poseInFrame } from './camera.js';
 
@@ -61,9 +62,9 @@ function jobLines(m) {
   return { segments: segsPer.reduce((t, x) => t + x.length, 0), groups: n - 1, lines };
 }
 
-function jobPoints(m) {
-  const g = m.raster.groundZ;
-  const groups = matchGroundPoints(m.slots.map((s) => slotOf(s, m.raster).raster), m.match);
+async function jobPoints(m) {
+  const g = m.raster.groundZ, rs = m.slots.map((s) => slotOf(s, m.raster).raster);
+  const groups = matchGroundPoints(rs, { ...m.match, lists: await pointLists(rs, m.match.corners) });
   const lines = [];
   let n = 1;
   for (const grp of groups) {
@@ -100,14 +101,14 @@ function jobCalibrate(m) {
   return { ...res, nudges: res.nudges ? [...res.nudges] : undefined };
 }
 
-self.onmessage = (e) => {
+self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.forget?.length) { for (const k of m.forget) lum.delete(k); rasters.clear(); }
     for (const [k, bmp] of m.images || []) lum.set(k, toLum(bmp));
     if (m.id == null) return;
     if (m.ground) Object.assign(groundOpts, m.ground);
-    if (m.op) return self.postMessage({ id: m.id, r: m.op === 'lines' ? jobLines(m) : m.op === 'points' ? jobPoints(m) : jobCalibrate(m) });
+    if (m.op) return self.postMessage({ id: m.id, r: m.op === 'lines' ? jobLines(m) : m.op === 'points' ? await jobPoints(m) : jobCalibrate(m) });
     const slots = [], refs = [];
     for (const s of m.slots) {
       const hit = slotOf(s, m.raster);

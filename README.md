@@ -96,7 +96,7 @@ No build step. Serve the folder with any static server:
 python3 -m http.server 8000
 ```
 
-three.js r187 is vendored in `vendor/` (MIT, see `vendor/three-LICENSE`).
+three.js r187 is vendored in `vendor/` (MIT, see `vendor/three-LICENSE`). The optional XFeat ground-point detector uses ONNX Runtime Web 1.19.2 (`vendor/ort/`, MIT, see `vendor/ort-LICENSE`) and the XFeat weights (`models/xfeat-detect.onnx`, Apache-2.0, see `models/xfeat-LICENSE`; exported by `tools/export_xfeat.py`); both load only when that detector is chosen.
 
 ## Hosting
 
