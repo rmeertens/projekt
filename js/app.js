@@ -10,8 +10,8 @@ import { autoCalibrate, estimateHeights, PARAMS } from './optimize.js';
 import { IMAGE_RE, mimeOf, readZip, filesFromDataTransfer, encodeBundle, decodeBundle, compressImage, blobToDataURL } from './io.js';
 import { createGroundMaterial, updateGroundMaterial, createMosaicMaterial } from './ground.js';
 import { looksLikeMcap } from './mcap.js';
-import { matchGroundPoints } from './points.js';
-import { pointLists } from './xfeat.js';
+import { matchGroundPoints, groundCorners } from './points.js';
+import { pointLists, xfeatCorners } from './xfeat.js';
 import { directAlign, polyMask } from './direct.js';
 
 THREE.ColorManagement.enabled = false; // raw colours everywhere: camera pixels go to the screen untouched
@@ -62,7 +62,7 @@ const DET_FIELDS = [
     ['hough', 'Hough transform (oriented)'], ['lsd', 'Region growing (LSD-style)'], ['chains', 'Edge chains (EDLines-style)'], ['ransac', 'RANSAC'],
   ], help: 'How straight edges are found among the edge points of each camera\'s bird\'s-eye raster. Hough: every point votes for the lines through it; finds long, faint and dashed lines, can merge clutter into a line. Region growing: neighbouring pixels with the same gradient direction form a rectangle that must be densely filled; few false lines from texture. Edge chains: edge points are linked along each edge and split into straight pieces; follows edges exactly, fast. RANSAC: lines through random pairs of nearby edge points, best supported first; robust to clutter. All are followed by the same refinement in the image and matching.' },
   { key: 'ptMethod', label: 'Ground points', def: 'hessian', options: [
-    ['shi', 'Shi-Tomasi corners'], ['harris', 'Harris corners'], ['foerstner', 'Förstner (corners, sub-cell)'], ['fast', 'FAST-9'], ['dog', 'Blobs (difference of Gaussians)'], ['sift', 'SIFT detector (scale-space extrema)'], ['hessian', 'Hessian blobs (SURF-style)'],
+    ['shi', 'Shi-Tomasi corners'], ['harris', 'Harris corners'], ['foerstner', 'Förstner (corners, sub-cell)'], ['fast', 'FAST-9'], ['dog', 'Blobs (difference of Gaussians)'], ['sift', 'SIFT detector (scale-space extrema)'], ['hessian', 'Hessian blobs (SURF-style)'], ['xfeat', 'XFeat (neural network, 14 MB download)'],
   ], help: 'What Find points looks for in each camera\'s bird\'s-eye raster before matching it between cameras by how the ground around it looks. Shi-Tomasi and Harris: corners (paint corners, dash ends, cracks). Förstner: the same corners, moved to where the edges around them meet. FAST-9: corners and ends of thin marks, by brightness on a circle. Blobs: spots lighter or darker than their surroundings (studs, manholes, dash ends). SIFT detector: such spots at several sizes, without those on edges. Hessian blobs: the blob measure SURF is built on. XFeat: a small neural network (2024) that scores every cell as a keypoint; it downloads 14 MB the first time and runs on your machine. On the example sequences Hessian blobs gave the best camera calibration by a small margin; the others are within noise of each other.' },
   { key: 'stripes', label: 'Paint stripes only', def: false, help: 'Keep an edge only if an opposite edge runs parallel to it on its light side (the two sides of a painted line, a dash or a crosswalk bar). Drops shadow edges, kerbs, car outlines and patches of different asphalt.' },
   { key: 'stripeMax', label: 'Max. stripe width (m)', def: 0.6, step: 0.05, min: 0.08, max: 3, smin: 0.1, smax: 1.5, help: 'With Paint stripes only: the widest painted stripe (distance between its two edges) to accept.' },
@@ -1757,11 +1757,22 @@ function drawImageInner() {
       ctx.strokeStyle = '#000a'; ctx.lineWidth = 3.2; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
       ctx.strokeStyle = '#ffe14d'; ctx.lineWidth = 1.6; polyline(ctx, pts, v, { maxJump: v.width * 0.5 });
     }
-    const txt = `${segs.length} edge line${segs.length === 1 ? '' : 's'} detected in ${c.cam.name}`;
+    // ground-point candidates of the chosen detector (cyan), before matching between cameras
+    const kps = detectedPoints(c);
+    for (const kp of kps || []) {
+      const q = worldToPixel(v, gp(v, kp.x, kp.y));
+      if (!q || !inImage(v, q, 0)) continue;
+      const s = toScr(q);
+      ctx.beginPath(); ctx.arc(s[0], s[1], 3.5, 0, Math.PI * 2);
+      ctx.strokeStyle = '#000a'; ctx.lineWidth = 3; ctx.stroke();
+      ctx.strokeStyle = '#4de1ff'; ctx.lineWidth = 1.4; ctx.stroke();
+    }
+    const ptTxt = kps ? `${kps.length} ground point${kps.length === 1 ? '' : 's'}` : 'ground points: loading…';
+    const txt = `${segs.length} edge line${segs.length === 1 ? '' : 's'} (yellow), ${ptTxt} (blue) detected in ${c.cam.name}`;
     ctx.font = '600 11px ui-sans-serif, system-ui, sans-serif';
     tag(ctx, txt, Math.max(ix0, 0) + 10 + ctx.measureText(txt).width / 2, Math.max(iy0, 0) + 16, '#ffe14d', '#000b');
     const dc = $('det-count');
-    if (dc) dc.textContent = `${c.cam.name}: ${segs.length} edge lines${state.detMs != null ? ` · ${Math.round(state.detMs)} ms` : ''}`;
+    if (dc) dc.textContent = `${c.cam.name}: ${segs.length} edge lines${state.detMs != null ? ` · ${Math.round(state.detMs)} ms` : ''} · ${ptTxt}${kps && state.ptMs != null ? ` · ${Math.round(state.ptMs)} ms` : ''}`;
   }
 
   // own lines
@@ -2513,6 +2524,25 @@ function detection(c, k = state.frame) {
   const P = edgePoints(raster, { minThr: det.minThr });
   detCache.set(slot, { key, source: im.source, P });
   return P;
+}
+// ground-point candidates of one camera for the chosen detector (cached with its edge points);
+// null while the neural detector is still working (the image is redrawn when it is done)
+const ptCache = new Map();
+function detectedPoints(c, k = state.frame) {
+  const P = detection(c, k);
+  if (!P?.raster) return [];
+  const slot = `${c.cam.name}@${k}`, method = state.settings.det.ptMethod, hit = ptCache.get(slot);
+  if (hit && hit.P === P && hit.method === method) return hit.pts;
+  const patch = Math.max(3, Math.round(0.3 / P.raster.cell)) + 2, t0 = performance.now();
+  const entry = { P, method, pts: null };
+  ptCache.set(slot, entry);
+  if (method === 'xfeat') {
+    xfeatCorners(P.raster, { patch }).then((pts) => { entry.pts = pts; state.ptMs = performance.now() - t0; }, () => { entry.pts = []; }).then(() => { if (ptCache.get(slot) === entry) drawImage(); });
+  } else {
+    entry.pts = groundCorners(P.raster, { patch, method });
+    state.ptMs = performance.now() - t0;
+  }
+  return entry.pts;
 }
 // straight edge segments found in one camera (cached with its edge points)
 const segOpts = () => { const d = state.settings.det; return { method: d.method, stripes: d.stripes, stripeMax: d.stripeMax, minLen: d.minLen, maxGap: d.maxGap, maxRms: d.maxRms, maxLines: d.maxLines }; };
